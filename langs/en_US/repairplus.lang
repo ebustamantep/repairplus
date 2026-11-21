@@ -1,0 +1,130 @@
+# Dolibarr language file - Source file is en_US - repairplus
+ModuleRepairPlusName=RepairPlus - Repair Service Management
+ModuleRepairPlusDesc=Management of repair orders, service/advance tickets (80/58mm), stock spare parts, and final invoice tickets in Backoffice and TakePOS
+RepairPlusDescription=Repair service orders, review advances, stock spare parts, and 80/58mm tickets
+RepairPlusDescriptionLong=100% portable module for device repair reception, quick customer registration, advance payment tickets (80mm/58mm), spare parts from stock, and final invoice tickets in Backoffice and TakePOS.
+
+# Menus & Tabs
+RppMenuTitle=Repair Services
+RppMenuNewOrder=New Service Order
+RppMenuListOrders=Service Orders List
+RppTabCustomerRepairs=Repairs
+RppTabOrderCard=Service Order
+
+# Setup
+RepairPlusSetup=RepairPlus Setup
+RppSetupTicketWidth=Default thermal ticket width
+RppSetupTicketBold=Print thermal tickets in bold
+RppSetupEnableTakePOS=Show "Repairs" button on TakePOS action bar
+RppSetupDefaultWarehouse=Default warehouse for spare parts stock decrement
+RppSetupWarrantyText=Terms / Footer note on service ticket
+RppAbout=About RepairPlus
+
+# Statuses
+RppStatusReceived=Received
+RppStatusInProgress=In Review / Repair
+RppStatusReady=Ready for Pickup
+RppStatusDelivered=Billed & Delivered
+RppStatusCanceled=Canceled
+
+# Fields - Customer
+RppCustomerSection=Customer Details
+RppExistingCustomer=Select existing customer (optional)
+RppCustomerName=Customer Name
+RppCustomerIdProf=Tax ID / Identification
+RppCustomerPhone=Phone
+RppCustomerAddress=Address
+
+# Fields - Device
+RppDeviceSection=Device Details
+RppDeviceType=Device Type
+RppDeviceBrand=Brand
+RppDeviceModel=Model
+RppDeviceSerial=Serial / IMEI
+RppIssueDescription=Reported Issue / Review notes
+RppAccessories=Accessories Received
+RppTechnicalReport=Technical Diagnosis / Report
+
+# Fields - Dates & Advance
+RppDatesAndAdvanceSection=Dates & Review Advance
+RppDateStart=Start / Reception Date
+RppDateEndPlanned=Estimated Completion Date
+RppDateFinish=Final Delivery Date
+RppAdvanceAmount=Review Advance
+RppAdvanceInvoice=Advance Invoice
+RppFinalInvoice=Final Invoice
+RppWarehouse=Spare Parts Warehouse
+RppPaymentMode=Payment Mode
+RppBankAccount=Cash / Bank Account
+RppPaymentRef=Payment Reference
+
+# Lines (Spare parts & labor)
+RppLinesSection=Stock Spare Parts & Labor
+RppLineTypePart=Spare Part (Stock)
+RppLineTypeService=Labor / Service
+RppAddSparePart=Attach Spare Part from Stock
+RppAddServiceLine=Add Labor / Service
+RppProduct=Spare Part / Product
+RppLabel=Description
+RppQty=Qty
+RppUnitPriceTTC=Unit Price (Tax inc.)
+RppVatRate=VAT (%%)
+RppTotalTTC=Total (Tax inc.)
+RppStockAvailable=Avail. stock
+RppNoLinesYet=No spare parts or service charges added yet.
+
+# Actions & Buttons
+RppBtnCreateOrder=Create Order & Service Ticket
+RppBtnRegisterAdvance=Register / Charge Advance
+RppBtnPrintServiceTicket=Service / Advance Ticket
+RppBtnPrintInvoiceTicket=Final Invoice Ticket
+RppBtnStartRepair=Move to In Review
+RppBtnMarkReady=Mark Ready for Pickup
+RppBtnFinalizeAndBill=Finalize, Invoice & Pay
+RppBtnLoadInPOS=Load in POS
+RppBtnPayInPOS=Pay with POSPlus
+RppRemainingToPay=Remaining balance to pay
+RppTotalOrder=Total Repair
+RppLessAdvance=Less Advance Paid
+RppFinalPaymentAmount=Amount to pay now
+
+# Tickets
+RppTicketServiceTitle=SERVICE / ADVANCE TICKET
+RppTicketInvoiceTitle=SERVICE INVOICE TICKET
+RppTicketOrderRef=SERVICE ORDER
+RppTicketDateIn=RECEIVED
+RppTicketDateEst=EST. READY
+RppTicketCustomer=CUSTOMER
+RppTicketIdProf=TAX ID
+RppTicketPhone=PHONE
+RppTicketAddress=ADDR
+RppTicketDevice=DEVICE
+RppTicketSerial=SERIAL
+RppTicketAccessories=ACCESSORIES
+RppTicketIssue=REPORTED ISSUE
+RppTicketDiagnosis=DIAGNOSIS
+RppTicketAdvanceBox=REVIEW ADVANCE
+RppTicketAdvanceRef=ADVANCE DOC
+RppTicketPendingReview=Pending review / quote
+RppTicketSignatureCustomer=Customer Signature
+RppTicketSignatureWorkshop=Received By
+RppTicketWidth80=80 mm Format
+RppTicketWidth58=58 mm Format
+RppTicketPrintNow=Print Ticket
+RppTicketSubtotal=SUBTOTAL
+RppTicketExempt=EXEMPT
+RppTicketVat=VAT
+RppTicketTotalRepair=TOTAL REPAIR
+RppTicketAdvanceApplied=LESS ADVANCE
+RppTicketNetToPay=NET TO PAY
+RppTicketPaid=PAID
+
+# Messages & Errors
+RppErrCustomerNameRequired=Customer name is required.
+RppErrDeviceTypeRequired=Device type is required.
+RppErrIssueRequired=Reported issue description is required.
+RppMsgOrderCreated=Service order %s created successfully.
+RppMsgAdvanceCreated=Advance ticket/invoice %s generated and payment recorded.
+RppMsgFinalInvoiceCreated=Final invoice %s issued, spare parts deducted, and payment recorded.
+RppAdvanceLineDesc=Review advance - Order %s (%s)
+RppAdvanceDeductionDesc=Review Advance Deduction (Invoice %s - Order %s)

@@ -1,0 +1,130 @@
+# Dolibarr language file - Source file is en_US - repairplus
+ModuleRepairPlusName=RepairPlus - Servicios de Reparación
+ModuleRepairPlusDesc=Gestión de órdenes de reparación, tickets de servicio/avance (80/58mm), repuestos de stock y facturación final en Backoffice y TakePOS
+RepairPlusDescription=Gestión de órdenes de servicio de reparación, avances de revisión, repuestos del stock y tickets 80/58mm
+RepairPlusDescriptionLong=Módulo completo y 100% portable para la recepción de equipos a reparar, registro rápido de clientes, cobro y emisión de tickets de avance (80mm/58mm), anexo de repuestos del stock y emisión de ticket factura final tanto en Backoffice como en TakePOS.
+
+# Menus & Tabs
+RppMenuTitle=Servicios Reparación
+RppMenuNewOrder=Nueva Orden de Servicio
+RppMenuListOrders=Listado de Órdenes
+RppTabCustomerRepairs=Reparaciones
+RppTabOrderCard=Orden de Servicio
+
+# Setup
+RepairPlusSetup=Configuración de RepairPlus
+RppSetupTicketWidth=Ancho predeterminado del ticket térmico
+RppSetupTicketBold=Imprimir tickets térmicos en negrita (mayor contraste)
+RppSetupEnableTakePOS=Mostrar botón "Reparaciones" en la barra de TakePOS
+RppSetupDefaultWarehouse=Almacén predeterminado para descuento de repuestos
+RppSetupWarrantyText=Condiciones / Nota al pie del ticket de servicio
+RppAbout=Acerca de RepairPlus
+
+# Statuses
+RppStatusReceived=Recibido
+RppStatusInProgress=En Revisión / Reparación
+RppStatusReady=Listo para Entregar
+RppStatusDelivered=Facturado y Entregado
+RppStatusCanceled=Cancelado
+
+# Fields - Customer
+RppCustomerSection=Datos del Cliente
+RppExistingCustomer=Seleccionar cliente existente (opcional)
+RppCustomerName=Nombre / Razón Social
+RppCustomerIdProf=Identificación (CI / RIF / NIT)
+RppCustomerPhone=Teléfono
+RppCustomerAddress=Dirección
+
+# Fields - Device
+RppDeviceSection=Datos del Aparato / Equipo
+RppDeviceType=Tipo de aparato
+RppDeviceBrand=Marca
+RppDeviceModel=Modelo
+RppDeviceSerial=Serial / IMEI
+RppIssueDescription=Falla reportada / Motivo de revisión
+RppAccessories=Accesorios recibidos
+RppTechnicalReport=Diagnóstico / Informe técnico
+
+# Fields - Dates & Advance
+RppDatesAndAdvanceSection=Fechas y Avance de Revisión
+RppDateStart=Fecha de recepción / inicio
+RppDateEndPlanned=Fecha posible de finalización
+RppDateFinish=Fecha de entrega final
+RppAdvanceAmount=Avance de revisión
+RppAdvanceInvoice=Factura de Avance
+RppFinalInvoice=Factura Final
+RppWarehouse=Almacén de repuestos
+RppPaymentMode=Modo de pago
+RppBankAccount=Caja / Cuenta bancaria
+RppPaymentRef=Referencia de pago
+
+# Lines (Spare parts & labor)
+RppLinesSection=Repuestos del Stock y Mano de Obra
+RppLineTypePart=Repuesto (Stock)
+RppLineTypeService=Mano de Obra / Servicio
+RppAddSparePart=Anexar Repuesto del Stock
+RppAddServiceLine=Agregar Mano de Obra / Servicio
+RppProduct=Repuesto / Producto
+RppLabel=Descripción
+RppQty=Cant.
+RppUnitPriceTTC=P. Unit (IVA inc.)
+RppVatRate=IVA (%%)
+RppTotalTTC=Total (IVA inc.)
+RppStockAvailable=Stock disp.
+RppNoLinesYet=No se han anexado repuestos ni cargos de servicio todavía.
+
+# Actions & Buttons
+RppBtnCreateOrder=Registrar Orden y Ticket de Servicio
+RppBtnRegisterAdvance=Registrar / Cobrar Avance
+RppBtnPrintServiceTicket=Ticket de Servicio / Avance
+RppBtnPrintInvoiceTicket=Ticket Factura Final
+RppBtnStartRepair=Pasar a En Revisión
+RppBtnMarkReady=Marcar Listo para Entregar
+RppBtnFinalizeAndBill=Finalizar, Facturar y Cobrar
+RppBtnLoadInPOS=Cargar en Caja POS
+RppBtnPayInPOS=Cobrar con POSPlus
+RppRemainingToPay=Saldo pendiente por pagar
+RppTotalOrder=Total Reparación
+RppLessAdvance=Menos Avance Abonado
+RppFinalPaymentAmount=Monto a cobrar ahora
+
+# Tickets
+RppTicketServiceTitle=ORDEN DE SERVICIO / AVANCE
+RppTicketInvoiceTitle=TICKET FACTURA DE SERVICIO
+RppTicketOrderRef=ORDEN SERVICIO
+RppTicketDateIn=RECEPCION
+RppTicketDateEst=ENTREGA EST.
+RppTicketCustomer=CLIENTE
+RppTicketIdProf=ID/RIF
+RppTicketPhone=TELF
+RppTicketAddress=DIR
+RppTicketDevice=APARATO
+RppTicketSerial=SERIAL
+RppTicketAccessories=ACCESORIOS
+RppTicketIssue=FALLA REPORTADA
+RppTicketDiagnosis=DIAGNOSTICO
+RppTicketAdvanceBox=AVANCE DE REVISION
+RppTicketAdvanceRef=DOC. AVANCE
+RppTicketPendingReview=Pendiente de revisión / presupuesto
+RppTicketSignatureCustomer=Firma Conformidad Cliente
+RppTicketSignatureWorkshop=Recibido Por
+RppTicketWidth80=Formato 80 mm
+RppTicketWidth58=Formato 58 mm
+RppTicketPrintNow=Imprimir Ticket
+RppTicketSubtotal=SUBTOTAL
+RppTicketExempt=EXENTO
+RppTicketVat=IVA
+RppTicketTotalRepair=TOTAL REPARACION
+RppTicketAdvanceApplied=MENOS AVANCE
+RppTicketNetToPay=NETO A PAGAR
+RppTicketPaid=PAGADO
+
+# Messages & Errors
+RppErrCustomerNameRequired=El nombre del cliente es obligatorio.
+RppErrDeviceTypeRequired=El tipo de aparato es obligatorio.
+RppErrIssueRequired=La descripción de la falla o revisión es obligatoria.
+RppMsgOrderCreated=Orden de servicio %s creada correctamente.
+RppMsgAdvanceCreated=Ticket/Factura de avance %s generada y pago registrado.
+RppMsgFinalInvoiceCreated=Factura final %s emitida, repuestos descontados y pago registrado.
+RppAdvanceLineDesc=Avance de revisión - Orden %s (%s)
+RppAdvanceDeductionDesc=Deducción por Avance de Revisión (Factura %s - Orden %s)

@@ -1,0 +1,422 @@
+<?php
+/* Copyright (C) 2026		Edgar Bustamante	<ebustamantep@gmail.com>
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+/**
+ * \file    repairplus/lib/repairplus.lib.php
+ * \ingroup repairplus
+ * \brief   Common helper functions for RepairPlus (100% standalone & portable,
+ *          respecting TakePOS payment modes, assigned cash/bank accounts, and multicurrency)
+ */
+
+/**
+ * Operator timezone or fallback to server timezone.
+ *
+ * @return string
+ */
+function repairplus_tz()
+{
+	if (!empty($_SESSION['dol_tz_string'])) {
+		try {
+			new DateTimeZone($_SESSION['dol_tz_string']);
+			return 'tzuserrel';
+		} catch (Exception $e) {
+			// Fallback to server timezone
+		}
+	}
+	return 'tzserver';
+}
+
+/**
+ * Print a timestamp in operator timezone.
+ *
+ * @param int|string $time   Timestamp
+ * @param string     $format Format for dol_print_date
+ * @return string
+ */
+function repairplus_print_date($time, $format = 'day')
+{
+	if (empty($time)) {
+		return '';
+	}
+	return dol_print_date($time, $format, repairplus_tz());
+}
+
+/**
+ * Parse a YYYY-MM-DD or YYYY-MM-DDTHH:MM input into a Dolibarr timestamp.
+ *
+ * @param string $paramName GETPOST parameter name
+ * @return int              Timestamp or 0
+ */
+function repairplus_getpost_datetime($paramName)
+{
+	$val = trim((string) GETPOST($paramName, 'alphanohtml'));
+	if ($val !== '') {
+		$ts = strtotime($val);
+		if ($ts !== false && $ts > 0) {
+			return $ts;
+		}
+	}
+	$day = GETPOSTINT($paramName.'day');
+	$month = GETPOSTINT($paramName.'month');
+	$year = GETPOSTINT($paramName.'year');
+	$hour = GETPOSTINT($paramName.'hour');
+	$min = GETPOSTINT($paramName.'min');
+	if ($year > 0 && $month > 0 && $day > 0) {
+		return dol_mktime($hour, $min, 0, $month, $day, $year, repairplus_tz());
+	}
+	return 0;
+}
+
+/**
+ * Format an amount for tickets (e.g. "$ 1.234,56" or "Bs 450,00").
+ *
+ * @param float|string $amount        Amount
+ * @param string       $currency_code Currency code (optional, defaults to $conf->currency)
+ * @return string
+ */
+function repairplus_ticket_amount($amount, $currency_code = '')
+{
+	global $langs, $conf;
+
+	if (empty($currency_code)) {
+		$currency_code = $conf->currency;
+	}
+	$amount = (float) price2num($amount, 'MT');
+	$symbol = $langs->getCurrencySymbol($currency_code);
+	if (empty($symbol)) {
+		$symbol = $currency_code;
+	}
+	return ($amount < 0 ? '-' : '').$symbol.' '.number_format(abs($amount), 2, ',', '.');
+}
+
+/**
+ * Check if a bank account is a Cash account (TYPE_CASH = 2).
+ *
+ * @param DoliDB $db        Database handler
+ * @param int    $accountid Bank account ID
+ * @return bool
+ */
+function repairplus_bank_account_is_cash($db, $accountid)
+{
+	$accountid = (int) $accountid;
+	if ($accountid <= 0 || !isModEnabled('bank')) {
+		return false;
+	}
+	require_once DOL_DOCUMENT_ROOT.'/compta/bank/class/account.class.php';
+	$acc = new Account($db);
+	return ($acc->fetch($accountid) > 0 && (int) $acc->type == Account::TYPE_CASH);
+}
+
+/**
+ * Record payment bank line safely (handles cash accounts requiring 'LIQ' operation code in Dolibarr core).
+ *
+ * @param DoliDB   $db        Database handler
+ * @param Paiement $payment   Created payment object
+ * @param User     $user      Current user
+ * @param int      $accountid Bank account ID
+ * @return int                >0 if OK, <0 if KO
+ */
+function repairplus_add_payment_to_bank($db, $payment, $user, $accountid)
+{
+	if (!isModEnabled('bank') || (int) $accountid <= 0) {
+		return 1;
+	}
+	$origCode = $payment->paiementcode;
+	if (repairplus_bank_account_is_cash($db, (int) $accountid)) {
+		$payment->paiementcode = 'LIQ';
+	}
+	$res = $payment->addPaymentToBank($user, 'payment', '(CustomerInvoicePayment)', (int) $accountid, '', '');
+	$payment->paiementcode = $origCode;
+	return $res;
+}
+
+/**
+ * Bank account configured in TakePOS for a payment mode code of c_paiement on a terminal.
+ * Same mapping as takepos/invoice.php and posplus (LIQ -> CASH, CHQ -> CHEQUE).
+ *
+ * @param string $paycode  Code of c_paiement (LIQ, CB, CHQ, LIQBS, PM, ...)
+ * @param string $terminal Terminal number ('1', '2', ...)
+ * @return int             Bank account ID, or 0
+ */
+function repairplus_get_mode_bankaccount($paycode, $terminal = '1')
+{
+	$terminal = ($terminal !== '' ? (string) $terminal : (!empty($_SESSION['takeposterminal']) ? (string) $_SESSION['takeposterminal'] : '1'));
+	$suffix = $paycode;
+	if ($paycode == 'LIQ') {
+		$suffix = 'CASH';
+	} elseif ($paycode == 'CHQ') {
+		$suffix = 'CHEQUE';
+	}
+	$accid = getDolGlobalInt('CASHDESK_ID_BANKACCOUNT_'.$suffix.$terminal);
+	if ($accid <= 0 && $terminal !== '1') {
+		$accid = getDolGlobalInt('CASHDESK_ID_BANKACCOUNT_'.$suffix.'1');
+	}
+	return (int) $accid;
+}
+
+/**
+ * Short translated label of a payment mode.
+ *
+ * @param string $code    Code of c_paiement
+ * @param string $dblabel Label in database
+ * @return string
+ */
+function repairplus_payment_label($code, $dblabel = '')
+{
+	global $langs;
+	$langs->load('bills');
+
+	$key = 'PaymentTypeShort'.$code;
+	$label = $langs->trans($key);
+	if ($label != $key) {
+		return $label;
+	}
+	$key = 'PaymentType'.$code;
+	$label = $langs->trans($key);
+	if ($label != $key) {
+		return $label;
+	}
+	return ($dblabel !== '' ? $dblabel : (string) $code);
+}
+
+/**
+ * Return the payment modes configured in TakePOS for the terminal (or all active modes if TakePOS
+ * has no bank accounts assigned yet), along with their assigned bank account, currency, exchange rate,
+ * and whether they require a payment reference.
+ *
+ * @param DoliDB $db       Database handler
+ * @param string $terminal TakePOS terminal ('1' by default)
+ * @return array<string,array{code:string,label:string,accountid:int,account_label:string,currency:string,rate:float,iscash:bool,needref:bool}>
+ */
+function repairplus_get_pos_payment_modes($db, $terminal = '')
+{
+	global $conf;
+
+	if ($terminal === '') {
+		$terminal = (!empty($_SESSION['takeposterminal']) ? (string) $_SESSION['takeposterminal'] : '1');
+	}
+
+	require_once DOL_DOCUMENT_ROOT.'/compta/bank/class/account.class.php';
+	if (isModEnabled('multicurrency')) {
+		require_once DOL_DOCUMENT_ROOT.'/multicurrency/class/multicurrency.class.php';
+	}
+
+	$posModes = array();
+	$allModes = array();
+
+	$sql = "SELECT id, code, libelle FROM ".MAIN_DB_PREFIX."c_paiement";
+	$sql .= " WHERE entity IN (".getEntity('c_paiement').") AND active = 1";
+	$sql .= " ORDER BY libelle ASC, id ASC";
+	$resql = $db->query($sql);
+	if ($resql) {
+		while ($obj = $db->fetch_object($resql)) {
+			$code = (string) $obj->code;
+			$label = repairplus_payment_label($code, (string) $obj->libelle);
+			$accountid = repairplus_get_mode_bankaccount($code, $terminal);
+			$accLabel = '';
+			$accCurrency = $conf->currency;
+			$iscash = ($code == 'LIQ' || strpos($code, 'LIQ') === 0);
+
+			if (isModEnabled('bank') && $accountid > 0) {
+				$acc = new Account($db);
+				if ($acc->fetch($accountid) > 0 && (int) $acc->clos == Account::STATUS_OPEN) {
+					$accLabel = $acc->label.' ('.$acc->ref.')';
+					$accCurrency = ($acc->currency_code ? $acc->currency_code : $conf->currency);
+					$iscash = ((int) $acc->type == Account::TYPE_CASH);
+				} else {
+					$accountid = 0;
+				}
+			}
+
+			$rate = 1.0;
+			if (isModEnabled('multicurrency') && $accCurrency != $conf->currency) {
+				$tmp = MultiCurrency::getIdAndTxFromCode($db, $accCurrency, dol_now());
+				if (!empty($tmp[1]) && (float) $tmp[1] > 0) {
+					$rate = (float) $tmp[1];
+				}
+			}
+
+			$entry = array(
+				'code' => $code,
+				'label' => $label,
+				'accountid' => (int) $accountid,
+				'account_label' => $accLabel,
+				'currency' => $accCurrency,
+				'rate' => $rate,
+				'iscash' => $iscash,
+				'needref' => !$iscash,
+			);
+
+			$allModes[$code] = $entry;
+			if ((isModEnabled('bank') && $accountid > 0) || (!isModEnabled('bank') && ($code == 'LIQ' || $code == 'CB'))) {
+				$posModes[$code] = $entry;
+			}
+		}
+	}
+
+	// If TakePOS has assigned modes, return ONLY those assigned in the POS (exact match with TakePOS / POSPlus)
+	if (!empty($posModes)) {
+		return $posModes;
+	}
+	return $allModes;
+}
+
+/**
+ * Return list of active payment modes (code => label) respecting TakePOS configuration.
+ *
+ * @param DoliDB $db       Database handler
+ * @param string $terminal Terminal
+ * @return array<string,string>
+ */
+function repairplus_get_payment_modes($db, $terminal = '')
+{
+	$modes = repairplus_get_pos_payment_modes($db, $terminal);
+	$out = array();
+	foreach ($modes as $code => $m) {
+		$out[$code] = $m['label'].($m['account_label'] ? ' — '.$m['account_label'].' ['.$m['currency'].']' : '');
+	}
+	return $out;
+}
+
+/**
+ * Return list of open bank/cash accounts (all currencies configured).
+ *
+ * @param DoliDB $db Database handler
+ * @return array<int,string> id => label
+ */
+function repairplus_get_bank_accounts($db)
+{
+	global $conf;
+
+	$accounts = array();
+	if (!isModEnabled('bank')) {
+		return $accounts;
+	}
+	$sql = "SELECT rowid, ref, label, currency_code, courant FROM ".MAIN_DB_PREFIX."bank_account";
+	$sql .= " WHERE entity IN (".getEntity('bank_account').") AND clos = 0";
+	$sql .= " ORDER BY courant DESC, label ASC";
+	$resql = $db->query($sql);
+	if ($resql) {
+		while ($obj = $db->fetch_object($resql)) {
+			$cur = (!empty($obj->currency_code) ? $obj->currency_code : $conf->currency);
+			$accounts[(int) $obj->rowid] = $obj->label.' ('.$obj->ref.' - '.$cur.')';
+		}
+	}
+	return $accounts;
+}
+
+/**
+ * Return list of open warehouses.
+ *
+ * @param DoliDB $db Database handler
+ * @return array<int,string> id => label
+ */
+function repairplus_get_warehouses($db)
+{
+	$warehouses = array();
+	if (!isModEnabled('stock')) {
+		return $warehouses;
+	}
+	$sql = "SELECT rowid, ref, lieu FROM ".MAIN_DB_PREFIX."entrepot";
+	$sql .= " WHERE entity IN (".getEntity('stock').") AND statut = 1";
+	$sql .= " ORDER BY ref ASC";
+	$resql = $db->query($sql);
+	if ($resql) {
+		while ($obj = $db->fetch_object($resql)) {
+			$warehouses[(int) $obj->rowid] = $obj->ref.(!empty($obj->lieu) ? ' - '.$obj->lieu : '');
+		}
+	}
+	return $warehouses;
+}
+
+/**
+ * Get default bank account ID for a payment code and optional TakePOS terminal.
+ *
+ * @param DoliDB $db       Database handler
+ * @param string $paycode  Payment code (LIQ, CB, LIQBS, PM, ...)
+ * @param string $terminal TakePOS terminal number
+ * @return int
+ */
+function repairplus_get_default_account($db, $paycode = 'LIQ', $terminal = '1')
+{
+	$accid = repairplus_get_mode_bankaccount($paycode, $terminal);
+	if ($accid > 0) {
+		return $accid;
+	}
+	$accounts = repairplus_get_bank_accounts($db);
+	if (!empty($accounts)) {
+		reset($accounts);
+		return (int) key($accounts);
+	}
+	return 0;
+}
+
+/**
+ * Prepare admin pages header tabs.
+ *
+ * @return array<int,array{0:string,1:string,2:string}>
+ */
+function repairplusAdminPrepareHead()
+{
+	global $langs, $conf;
+
+	$langs->load("repairplus@repairplus");
+
+	$h = 0;
+	$head = array();
+
+	$head[$h][0] = dol_buildpath("/repairplus/admin/setup.php", 1);
+	$head[$h][1] = $langs->trans("Settings");
+	$head[$h][2] = 'settings';
+	$h++;
+
+	$head[$h][0] = dol_buildpath("/repairplus/admin/about.php", 1);
+	$head[$h][1] = $langs->trans("About");
+	$head[$h][2] = 'about';
+	$h++;
+
+	complete_head_from_modules($conf, $langs, null, $head, $h, 'repairplus@repairplus');
+	complete_head_from_modules($conf, $langs, null, $head, $h, 'repairplus@repairplus', 'remove');
+
+	return $head;
+}
+
+/**
+ * Prepare order card header tabs.
+ *
+ * @param RepairOrder $object Repair order object
+ * @return array<int,array{0:string,1:string,2:string}>
+ */
+function repairplusOrderPrepareHead($object)
+{
+	global $langs, $conf;
+
+	$langs->load("repairplus@repairplus");
+
+	$h = 0;
+	$head = array();
+
+	$head[$h][0] = dol_buildpath("/repairplus/order_card.php", 1).'?id='.((int) $object->id);
+	$head[$h][1] = $langs->trans("RppTabOrderCard");
+	$head[$h][2] = 'card';
+	$h++;
+
+	complete_head_from_modules($conf, $langs, $object, $head, $h, 'repairplus@repairplus');
+	complete_head_from_modules($conf, $langs, $object, $head, $h, 'repairplus@repairplus', 'remove');
+
+	return $head;
+}
