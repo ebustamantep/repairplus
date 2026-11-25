@@ -334,7 +334,6 @@ if ($action == 'create') {
 	print '<form method="post" action="'.$_SERVER['PHP_SELF'].'">';
 	print '<input type="hidden" name="token" value="'.newToken().'">';
 	print '<input type="hidden" name="action" value="add">';
-	print '<input type="hidden" name="fk_soc" id="rpp_fk_soc" value="'.((int) $object->fk_soc).'">';
 
 	print '<div class="rpp-grid">';
 
@@ -342,9 +341,9 @@ if ($action == 'create') {
 	print '<div class="rpp-card">';
 	print '<h3><span class="fa fa-user paddingrightonly"></span>'.$langs->trans('RppCustomerSection').'</h3>';
 	print '<table class="border centpercent">';
-	print '<tr><td class="titlefieldcreate">'.$langs->trans('RppExistingCustomer').'</td><td style="position:relative;">';
-	print '<input type="text" id="rpp_customer_search" class="flat minwidth250" placeholder="Buscar cliente por nombre o CI/RIF..." autocomplete="off">';
-	print '<div id="rpp_customer_ac" class="rpp-ac-results"></div>';
+	print '<tr><td class="titlefieldcreate">'.$langs->trans('RppExistingCustomer').'</td><td>';
+	print img_picto('', 'company', 'class="pictofixedwidth"');
+	print $form->select_company((int) $object->fk_soc, 'fk_soc', '', 'SelectThirdParty', 0, 0, array(), 0, 'minwidth250 maxwidth400');
 	print '</td></tr>';
 	print '<tr><td class="fieldrequired">'.$langs->trans('RppCustomerName').'</td><td><input type="text" name="customer_name" id="rpp_customer_name" class="flat minwidth250" required value="'.dol_escape_htmltag((string) $object->customer_name).'"></td></tr>';
 	print '<tr><td>'.$langs->trans('RppCustomerIdProf').'</td><td><input type="text" name="customer_idprof" id="rpp_customer_idprof" class="flat minwidth200" placeholder="V-12345678 / J-..." value="'.dol_escape_htmltag((string) $object->customer_idprof).'"></td></tr>';
@@ -705,39 +704,19 @@ if ($action == 'create') {
 $(document).ready(function() {
 	var ajaxUrl = "<?php echo dol_escape_js($ajaxUrl); ?>";
 
-	// Customer autocomplete on creation form
-	var custTimer = null;
-	$("#rpp_customer_search").on("input", function() {
-		var q = $(this).val();
-		clearTimeout(custTimer);
-		if (q.length < 1) {
-			$("#rpp_customer_ac").hide();
-			return;
-		}
-		custTimer = setTimeout(function() {
-			$.getJSON(ajaxUrl, { action: "search_customer", q: q }, function(data) {
-				var box = $("#rpp_customer_ac").empty();
-				if (!data || !data.items || !data.items.length) {
-					box.hide();
-					return;
+	// Native Dolibarr thirdparty selector (select_company) -> auto-fill customer fields on change
+	$("#fk_soc").on("change", function() {
+		var socid = parseInt($(this).val() || "0", 10);
+		if (socid > 0) {
+			$.getJSON(ajaxUrl, { action: "customer_info", socid: socid }, function(data) {
+				if (data && data.id) {
+					$("#rpp_customer_name").val(data.name || "");
+					$("#rpp_customer_idprof").val(data.idprof || "");
+					$("#rpp_customer_phone").val(data.phone || "");
+					$("#rpp_customer_address").val(data.address || "");
 				}
-				$.each(data.items, function(i, item) {
-					var div = $('<div class="rpp-ac-item"></div>');
-					div.text(item.name + (item.idprof ? " (" + item.idprof + ")" : "") + (item.phone ? " - " + item.phone : ""));
-					div.on("click", function() {
-						$("#rpp_fk_soc").val(item.id);
-						$("#rpp_customer_name").val(item.name);
-						$("#rpp_customer_idprof").val(item.idprof);
-						$("#rpp_customer_phone").val(item.phone);
-						$("#rpp_customer_address").val(item.address);
-						$("#rpp_customer_search").val(item.name);
-						box.hide();
-					});
-					box.append(div);
-				});
-				box.show();
 			});
-		}, 180);
+		}
 	});
 
 	// Product / Spare part autocomplete on order card

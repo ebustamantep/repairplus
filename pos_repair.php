@@ -338,17 +338,30 @@ if ($tab == 'new') {
 	print '<form method="post" action="'.$_SERVER['PHP_SELF'].'">';
 	print '<input type="hidden" name="token" value="'.newToken().'">';
 	print '<input type="hidden" name="action" value="add">';
-	print '<input type="hidden" name="fk_soc" id="pos_fk_soc" value="0">';
 
 	print '<div class="pos-grid">';
 
 	// Customer block
+	$sqlSoc = "SELECT rowid, nom, siren, tva_intra, phone, address, town FROM ".MAIN_DB_PREFIX."societe";
+	$sqlSoc .= " WHERE entity IN (".getEntity('societe').") AND status = 1";
+	$sqlSoc .= " ORDER BY nom ASC LIMIT 500";
+	$resSocList = $db->query($sqlSoc);
+
 	print '<div class="pos-card">';
 	print '<h3>👤 '.$langs->trans('RppCustomerSection').'</h3>';
-	print '<div style="margin-bottom:8px; position:relative;">';
+	print '<div style="margin-bottom:8px;">';
 	print '<label><b>'.$langs->trans('RppExistingCustomer').'</b></label>';
-	print '<input type="text" id="pos_cust_search" placeholder="Buscar por nombre o CI/RIF..." autocomplete="off">';
-	print '<div id="pos_cust_ac" class="ac-list"></div>';
+	print '<select name="fk_soc" id="pos_fk_soc">';
+	print '<option value="0">-- '.$langs->trans('SelectThirdParty').' --</option>';
+	if ($resSocList) {
+		while ($objS = $db->fetch_object($resSocList)) {
+			$idp = ($objS->tva_intra ? $objS->tva_intra : $objS->siren);
+			$addr = trim($objS->address.($objS->town ? ', '.$objS->town : ''), ', ');
+			$lbl = $objS->nom.($idp ? ' ('.$idp.')' : '');
+			print '<option value="'.((int) $objS->rowid).'" data-name="'.dol_escape_htmltag((string) $objS->nom).'" data-idprof="'.dol_escape_htmltag((string) $idp).'" data-phone="'.dol_escape_htmltag((string) $objS->phone).'" data-address="'.dol_escape_htmltag((string) $addr).'">'.dol_escape_htmltag($lbl).'</option>';
+		}
+	}
+	print '</select>';
 	print '</div>';
 	print '<div style="margin-bottom:8px;"><label><b>'.$langs->trans('RppCustomerName').' *</b></label><input type="text" name="customer_name" id="pos_cust_name" required></div>';
 	print '<div class="pos-grid" style="margin-bottom:8px;">';
@@ -563,27 +576,15 @@ if ($tab == 'new') {
 $(document).ready(function() {
 	var ajaxUrl = "<?php echo dol_escape_js($ajaxUrl); ?>";
 
-	$("#pos_cust_search").on("input", function() {
-		var q = $(this).val();
-		if (q.length < 1) { $("#pos_cust_ac").hide(); return; }
-		$.getJSON(ajaxUrl, { action: "search_customer", q: q }, function(data) {
-			var box = $("#pos_cust_ac").empty();
-			if (!data || !data.items || !data.items.length) { box.hide(); return; }
-			$.each(data.items, function(i, item) {
-				var d = $('<div class="ac-item"></div>').text(item.name + (item.idprof ? " (" + item.idprof + ")" : ""));
-				d.on("click", function() {
-					$("#pos_fk_soc").val(item.id);
-					$("#pos_cust_name").val(item.name);
-					$("#pos_cust_idprof").val(item.idprof);
-					$("#pos_cust_phone").val(item.phone);
-					$("#pos_cust_address").val(item.address);
-					$("#pos_cust_search").val(item.name);
-					box.hide();
-				});
-				box.append(d);
-			});
-			box.show();
-		});
+	$("#pos_fk_soc").on("change", function() {
+		var $opt = $(this).find("option:selected");
+		var socid = parseInt($(this).val() || "0", 10);
+		if (socid > 0) {
+			$("#pos_cust_name").val($opt.data("name") || "");
+			$("#pos_cust_idprof").val($opt.data("idprof") || "");
+			$("#pos_cust_phone").val($opt.data("phone") || "");
+			$("#pos_cust_address").val($opt.data("address") || "");
+		}
 	});
 
 	$("#pos_prod_search").on("input focus", function() {
