@@ -104,6 +104,371 @@ function repairplus_ticket_amount($amount, $currency_code = '')
 }
 
 /**
+ * Return the configured footer message for a given ticket type ('service', 'invoice', or 'warranty').
+ *
+ * @param string $type Ticket type ('service', 'invoice', 'warranty')
+ * @return string
+ */
+function repairplus_get_ticket_footer($type = 'service')
+{
+	if ($type === 'invoice') {
+		return getDolGlobalString('REPAIRPLUS_INVOICE_FOOTER_TEXT', '');
+	}
+	if ($type === 'warranty') {
+		return getDolGlobalString('REPAIRPLUS_WARRANTY_CLAIM_FOOTER_TEXT', '');
+	}
+	return getDolGlobalString('REPAIRPLUS_WARRANTY_TEXT', '');
+}
+
+/**
+ * Idempotently ensure all v2.0.0 columns and indexes exist in llx_repairplus_order and
+ * llx_repairplus_orderdet so existing installations upgrading in-place without toggling
+ * module activation work seamlessly.
+ *
+ * @param DoliDB $db    Database handler
+ * @param bool   $force Force column inspection even if REPAIRPLUS_SCHEMA_VERSION == '2.0.0'
+ * @return bool         True if schema is ready
+ */
+function repairplus_ensure_schema($db, $force = false)
+{
+	global $conf;
+	static $checked = false;
+
+	if (!$force && ($checked || getDolGlobalString('REPAIRPLUS_SCHEMA_VERSION') === '2.0.0')) {
+		$checked = true;
+		return true;
+	}
+
+	$tOrder = MAIN_DB_PREFIX.'repairplus_order';
+	$tDet = MAIN_DB_PREFIX.'repairplus_orderdet';
+
+	$orderCols = array();
+	$res = $db->query("SHOW COLUMNS FROM ".$tOrder);
+	if (!$res) {
+		return false;
+	}
+	while ($row = $db->fetch_object($res)) {
+		$orderCols[$row->Field] = true;
+	}
+
+	$alterOrder = array(
+		'business_profile' => "ADD COLUMN business_profile VARCHAR(24) DEFAULT 'general' NOT NULL",
+		'order_kind' => "ADD COLUMN order_kind SMALLINT DEFAULT 0 NOT NULL",
+		'fk_parent_order' => "ADD COLUMN fk_parent_order INTEGER DEFAULT NULL",
+		'vehicle_plate' => "ADD COLUMN vehicle_plate VARCHAR(32) DEFAULT NULL",
+		'odometer_km' => "ADD COLUMN odometer_km INTEGER DEFAULT NULL",
+		'profile_data' => "ADD COLUMN profile_data TEXT DEFAULT NULL",
+		'warranty_days' => "ADD COLUMN warranty_days INTEGER DEFAULT 0 NOT NULL",
+		'warranty_km' => "ADD COLUMN warranty_km INTEGER DEFAULT 0 NOT NULL",
+		'date_warranty_end' => "ADD COLUMN date_warranty_end DATETIME DEFAULT NULL",
+		'km_warranty_end' => "ADD COLUMN km_warranty_end INTEGER DEFAULT NULL",
+		'warranty_valid' => "ADD COLUMN warranty_valid SMALLINT DEFAULT NULL",
+		'default_cost_bearer' => "ADD COLUMN default_cost_bearer VARCHAR(24) DEFAULT 'customer' NOT NULL",
+		'fk_user_tech' => "ADD COLUMN fk_user_tech INTEGER DEFAULT NULL",
+	);
+	foreach ($alterOrder as $col => $ddl) {
+		if (empty($orderCols[$col])) {
+			if (!$db->query("ALTER TABLE ".$tOrder." ".$ddl)) {
+				return false;
+			}
+		}
+	}
+
+	// Ensure new indexes on llx_repairplus_order
+	$orderIdx = array();
+	$resIdx = $db->query("SHOW INDEX FROM ".$tOrder);
+	while ($resIdx && ($row = $db->fetch_object($resIdx))) {
+		$orderIdx[$row->Key_name] = true;
+	}
+	$wantedIdx = array(
+		'idx_repairplus_order_parent' => "ADD INDEX idx_repairplus_order_parent (fk_parent_order)",
+		'idx_repairplus_order_plate' => "ADD INDEX idx_repairplus_order_plate (vehicle_plate)",
+		'idx_repairplus_order_kind' => "ADD INDEX idx_repairplus_order_kind (entity, order_kind)",
+	);
+	foreach ($wantedIdx as $idxName => $ddl) {
+		if (empty($orderIdx[$idxName])) {
+			$db->query("ALTER TABLE ".$tOrder." ".$ddl);
+		}
+	}
+
+	$detCols = array();
+	$resDet = $db->query("SHOW COLUMNS FROM ".$tDet);
+	if (!$resDet) {
+		return false;
+	}
+	while ($row = $db->fetch_object($resDet)) {
+		$detCols[$row->Field] = true;
+	}
+
+	$alterDet = array(
+		'unit_cost_ht' => "ADD COLUMN unit_cost_ht DOUBLE(24,8) DEFAULT 0 NOT NULL",
+		'cost_bearer' => "ADD COLUMN cost_bearer VARCHAR(24) DEFAULT 'customer' NOT NULL",
+		'fk_user_tech' => "ADD COLUMN fk_user_tech INTEGER DEFAULT NULL",
+	);
+	foreach ($alterDet as $col => $ddl) {
+		if (empty($detCols[$col])) {
+			if (!$db->query("ALTER TABLE ".$tDet." ".$ddl)) {
+				return false;
+			}
+		}
+	}
+
+	require_once DOL_DOCUMENT_ROOT.'/core/lib/admin.lib.php';
+	dolibarr_set_const($db, 'REPAIRPLUS_SCHEMA_VERSION', '2.0.0', 'chaine', 0, '', $conf->entity);
+	$checked = true;
+	return true;
+}
+
+/**
+ * Catalog of configurable business profiles ('general', 'mobile', 'appliance', 'auto').
+ *
+ * @param Translate $langs Translation object
+ * @return array<string,array<string,mixed>>
+ */
+function repairplus_get_business_profiles($langs)
+{
+	$langs->load('repairplus@repairplus');
+
+	return array(
+		'general' => array(
+			'code' => 'general',
+			'label' => $langs->trans('RppProfileGeneral'),
+			'section_title' => $langs->trans('RppDeviceSection'),
+			'icon' => 'fa-laptop',
+			'has_km_warranty' => false,
+			'fields' => array(
+				'device_type' => array('label' => $langs->trans('RppDeviceType'), 'placeholder' => 'Laptop, Celular, TV, Impresora...'),
+				'device_brand' => array('label' => $langs->trans('RppDeviceBrand'), 'placeholder' => $langs->trans('RppDeviceBrand')),
+				'device_model' => array('label' => $langs->trans('RppDeviceModel'), 'placeholder' => $langs->trans('RppDeviceModel')),
+				'device_serial' => array('label' => $langs->trans('RppDeviceSerial'), 'placeholder' => 'S/N o IMEI'),
+				'accessories' => array('label' => $langs->trans('RppAccessories'), 'placeholder' => 'Cargador, forro, cable...'),
+			),
+			'extra_fields' => array(),
+		),
+		'mobile' => array(
+			'code' => 'mobile',
+			'label' => $langs->trans('RppProfileMobile'),
+			'section_title' => $langs->trans('RppMobileSection'),
+			'icon' => 'fa-mobile-alt',
+			'has_km_warranty' => false,
+			'fields' => array(
+				'device_type' => array('label' => $langs->trans('RppMobileType'), 'placeholder' => 'Smartphone, Tablet, Smartwatch...'),
+				'device_brand' => array('label' => $langs->trans('RppDeviceBrand'), 'placeholder' => 'Samsung, Apple, Xiaomi, Motorola...'),
+				'device_model' => array('label' => $langs->trans('RppDeviceModel'), 'placeholder' => 'Galaxy A54, iPhone 14...'),
+				'device_serial' => array('label' => $langs->trans('RppMobileSerial'), 'placeholder' => 'IMEI (15 dígitos) / Serial'),
+				'accessories' => array('label' => $langs->trans('RppMobileAccessories'), 'placeholder' => 'Bandeja SIM, MicroSD, Forro, Cargador...'),
+			),
+			'extra_fields' => array(
+				'unlock_code' => array(
+					'label' => $langs->trans('RppMobileUnlockCode'),
+					'type' => 'text',
+					'placeholder' => 'PIN, Contraseña o Patrón (1-2-5-8)',
+					'storage' => 'json',
+					'private_on_invoice' => true,
+				),
+				'physical_check' => array(
+					'label' => $langs->trans('RppMobilePhysicalCheck'),
+					'type' => 'text',
+					'placeholder' => 'Pantalla rayada, humedad, batería, tapa...',
+					'storage' => 'json',
+					'private_on_invoice' => false,
+				),
+			),
+		),
+		'appliance' => array(
+			'code' => 'appliance',
+			'label' => $langs->trans('RppProfileAppliance'),
+			'section_title' => $langs->trans('RppApplianceSection'),
+			'icon' => 'fa-plug',
+			'has_km_warranty' => false,
+			'fields' => array(
+				'device_type' => array('label' => $langs->trans('RppApplianceType'), 'placeholder' => 'Nevera, Lavadora, Aire Acond., TV, Microondas...'),
+				'device_brand' => array('label' => $langs->trans('RppDeviceBrand'), 'placeholder' => 'LG, Whirlpool, Samsung, Mabe...'),
+				'device_model' => array('label' => $langs->trans('RppDeviceModel'), 'placeholder' => $langs->trans('RppDeviceModel')),
+				'device_serial' => array('label' => $langs->trans('RppApplianceSerial'), 'placeholder' => 'N° de Serie de placa'),
+				'accessories' => array('label' => $langs->trans('RppApplianceAccessories'), 'placeholder' => 'Control remoto, bandeja, manguera, cable...'),
+			),
+			'extra_fields' => array(
+				'voltage_spec' => array(
+					'label' => $langs->trans('RppApplianceVoltage'),
+					'type' => 'text',
+					'placeholder' => '110V / 220V / BTU / Kg / Litros',
+					'storage' => 'json',
+					'private_on_invoice' => false,
+				),
+				'service_location' => array(
+					'label' => $langs->trans('RppApplianceLocation'),
+					'type' => 'text',
+					'placeholder' => 'En taller, a domicilio, golpes visibles...',
+					'storage' => 'json',
+					'private_on_invoice' => false,
+				),
+			),
+		),
+		'auto' => array(
+			'code' => 'auto',
+			'label' => $langs->trans('RppProfileAuto'),
+			'section_title' => $langs->trans('RppAutoSection'),
+			'icon' => 'fa-car',
+			'has_km_warranty' => true,
+			'fields' => array(
+				'device_type' => array('label' => $langs->trans('RppAutoType'), 'placeholder' => 'Sedán, SUV, Pick-up, Camión, Moto...'),
+				'device_brand' => array('label' => $langs->trans('RppDeviceBrand'), 'placeholder' => 'Toyota, Chevrolet, Ford, Hyundai...'),
+				'device_model' => array('label' => $langs->trans('RppDeviceModel'), 'placeholder' => 'Corolla, Hilux, Aveo...'),
+				'device_serial' => array('label' => $langs->trans('RppAutoSerial'), 'placeholder' => 'VIN / Serial de carrocería'),
+				'accessories' => array('label' => $langs->trans('RppAutoAccessories'), 'placeholder' => 'Caucho repuesto, gato, llaves, carnet...'),
+			),
+			'extra_fields' => array(
+				'vehicle_plate' => array(
+					'label' => $langs->trans('RppAutoPlate'),
+					'type' => 'text',
+					'placeholder' => 'Ej: AB123CD',
+					'storage' => 'column',
+					'private_on_invoice' => false,
+				),
+				'odometer_km' => array(
+					'label' => $langs->trans('RppAutoOdometer'),
+					'type' => 'number',
+					'placeholder' => 'Ej: 85400',
+					'storage' => 'column',
+					'private_on_invoice' => false,
+				),
+				'vehicle_year' => array(
+					'label' => $langs->trans('RppAutoYear'),
+					'type' => 'text',
+					'placeholder' => 'Ej: 2020 Blanco',
+					'storage' => 'json',
+					'private_on_invoice' => false,
+				),
+				'fuel_level' => array(
+					'label' => $langs->trans('RppAutoFuel'),
+					'type' => 'select',
+					'options' => array(
+						'' => '--',
+						'E' => 'Reserva (E)',
+						'1/4' => '1/4 Tanque',
+						'1/2' => '1/2 Tanque',
+						'3/4' => '3/4 Tanque',
+						'F' => 'Lleno (F)',
+					),
+					'storage' => 'json',
+					'private_on_invoice' => false,
+				),
+			),
+		),
+	);
+}
+
+/**
+ * Return profile config for a specific code (or current global REPAIRPLUS_BUSINESS_TYPE when empty),
+ * safely falling back to 'general'.
+ *
+ * @param string    $profileCode Profile code ('general', 'mobile', 'appliance', 'auto', or '')
+ * @param Translate $langs       Translation object
+ * @return array<string,mixed>
+ */
+function repairplus_get_profile_config($profileCode, $langs)
+{
+	if ($profileCode === '') {
+		$profileCode = getDolGlobalString('REPAIRPLUS_BUSINESS_TYPE', 'general');
+	}
+	$profiles = repairplus_get_business_profiles($langs);
+	return (isset($profiles[$profileCode]) ? $profiles[$profileCode] : $profiles['general']);
+}
+
+/**
+ * Return map of cost bearers for warranty & post-delivery claims.
+ *
+ * @param Translate $langs Translation object
+ * @return array<string,string> code => translated label
+ */
+function repairplus_get_cost_bearers($langs)
+{
+	$langs->load('repairplus@repairplus');
+
+	return array(
+		'workshop' => $langs->trans('RppBearerWorkshop'),
+		'technician' => $langs->trans('RppBearerTechnician'),
+		'supplier' => $langs->trans('RppBearerSupplier'),
+		'customer' => $langs->trans('RppBearerCustomer'),
+	);
+}
+
+/**
+ * Collect profile extra fields from POST/GET according to profile config.
+ *
+ * @param array<string,mixed> $profileCfg Profile configuration from repairplus_get_profile_config()
+ * @return array<string,string>
+ */
+function repairplus_collect_profile_post($profileCfg)
+{
+	$collected = array();
+	if (!empty($profileCfg['extra_fields']) && is_array($profileCfg['extra_fields'])) {
+		foreach ($profileCfg['extra_fields'] as $efKey => $efDef) {
+			if (GETPOSTISSET($efKey)) {
+				$collected[$efKey] = trim((string) GETPOST($efKey, 'alphanohtml'));
+			}
+		}
+	}
+	return $collected;
+}
+
+/**
+ * Render an HTML badge for a cost bearer ('workshop', 'technician', 'supplier', 'customer').
+ *
+ * @param string    $bearer   Cost bearer code
+ * @param Translate $langs    Translation object
+ * @param string    $techName Optional technician full name
+ * @return string             HTML badge
+ */
+function repairplus_render_bearer_badge($bearer, $langs, $techName = '')
+{
+	$bearers = repairplus_get_cost_bearers($langs);
+	$label = (isset($bearers[$bearer]) ? $bearers[$bearer] : $bearers['customer']);
+	if ($bearer === 'technician' && $techName !== '') {
+		$label .= ': '.$techName;
+	}
+	$bg = '#e2e8f0';
+	$fg = '#1e293b';
+	if ($bearer === 'workshop') {
+		$bg = '#dbeafe';
+		$fg = '#1e40af';
+	} elseif ($bearer === 'technician') {
+		$bg = '#fef3c7';
+		$fg = '#92400e';
+	} elseif ($bearer === 'supplier') {
+		$bg = '#f3e8ff';
+		$fg = '#6b21a8';
+	} elseif ($bearer === 'customer') {
+		$bg = '#dcfce7';
+		$fg = '#166534';
+	}
+	return '<span style="display:inline-block; padding:2px 8px; border-radius:999px; font-size:11.5px; font-weight:600; background:'.$bg.'; color:'.$fg.';">'.dol_escape_htmltag($label).'</span>';
+}
+
+/**
+ * Return list of active internal Dolibarr users for technician assignment.
+ *
+ * @param DoliDB $db Database handler
+ * @return array<int,string> userid => full name / login
+ */
+function repairplus_get_internal_users($db)
+{
+	$users = array();
+	$sql = "SELECT rowid, login, firstname, lastname FROM ".MAIN_DB_PREFIX."user";
+	$sql .= " WHERE entity IN (".getEntity('user').") AND statut = 1 AND fk_soc IS NULL";
+	$sql .= " ORDER BY firstname ASC, lastname ASC, login ASC";
+	$resql = $db->query($sql);
+	if ($resql) {
+		while ($obj = $db->fetch_object($resql)) {
+			$full = trim($obj->firstname.' '.$obj->lastname);
+			$users[(int) $obj->rowid] = ($full !== '' ? $full.' ('.$obj->login.')' : (string) $obj->login);
+		}
+	}
+	return $users;
+}
+
+/**
  * Check if a bank account is a Cash account (TYPE_CASH = 2).
  *
  * @param DoliDB $db        Database handler

@@ -66,9 +66,21 @@ if (!$user->admin) {
 	accessforbidden();
 }
 
+repairplus_ensure_schema($db);
+$businessProfiles = repairplus_get_business_profiles($langs);
+
 $action = GETPOST('action', 'aZ09');
 
 if ($action == 'update') {
+	$businessType = GETPOST('REPAIRPLUS_BUSINESS_TYPE', 'aZ09');
+	if (!isset($businessProfiles[$businessType])) {
+		$businessType = 'general';
+	}
+	$warDays = (string) max(0, GETPOSTINT('REPAIRPLUS_DEFAULT_WARRANTY_DAYS'));
+	$warKm = (string) max(0, GETPOSTINT('REPAIRPLUS_DEFAULT_WARRANTY_KM'));
+	$allowExpired = GETPOSTINT('REPAIRPLUS_ALLOW_EXPIRED_WARRANTY') ? '1' : '0';
+	$warrantyClaimFooter = GETPOST('REPAIRPLUS_WARRANTY_CLAIM_FOOTER_TEXT', 'alphanohtml');
+
 	$width = GETPOST('REPAIRPLUS_TICKET_WIDTH', 'aZ09');
 	if (!in_array($width, array('80mm', '58mm'))) {
 		$width = '80mm';
@@ -77,12 +89,19 @@ if ($action == 'update') {
 	$takepos = GETPOSTINT('REPAIRPLUS_ENABLE_TAKEPOS') ? '1' : '0';
 	$wh = (string) GETPOSTINT('REPAIRPLUS_DEFAULT_WAREHOUSE');
 	$warranty = GETPOST('REPAIRPLUS_WARRANTY_TEXT', 'alphanohtml');
+	$invoiceFooter = GETPOST('REPAIRPLUS_INVOICE_FOOTER_TEXT', 'alphanohtml');
 
+	dolibarr_set_const($db, 'REPAIRPLUS_BUSINESS_TYPE', $businessType, 'chaine', 0, '', $conf->entity);
+	dolibarr_set_const($db, 'REPAIRPLUS_DEFAULT_WARRANTY_DAYS', $warDays, 'chaine', 0, '', $conf->entity);
+	dolibarr_set_const($db, 'REPAIRPLUS_DEFAULT_WARRANTY_KM', $warKm, 'chaine', 0, '', $conf->entity);
+	dolibarr_set_const($db, 'REPAIRPLUS_ALLOW_EXPIRED_WARRANTY', $allowExpired, 'chaine', 0, '', $conf->entity);
+	dolibarr_set_const($db, 'REPAIRPLUS_WARRANTY_CLAIM_FOOTER_TEXT', $warrantyClaimFooter, 'chaine', 0, '', $conf->entity);
 	dolibarr_set_const($db, 'REPAIRPLUS_TICKET_WIDTH', $width, 'chaine', 0, '', $conf->entity);
 	dolibarr_set_const($db, 'REPAIRPLUS_TICKET_BOLD', $bold, 'chaine', 0, '', $conf->entity);
 	dolibarr_set_const($db, 'REPAIRPLUS_ENABLE_TAKEPOS', $takepos, 'chaine', 0, '', $conf->entity);
 	dolibarr_set_const($db, 'REPAIRPLUS_DEFAULT_WAREHOUSE', $wh, 'chaine', 0, '', $conf->entity);
 	dolibarr_set_const($db, 'REPAIRPLUS_WARRANTY_TEXT', $warranty, 'chaine', 0, '', $conf->entity);
+	dolibarr_set_const($db, 'REPAIRPLUS_INVOICE_FOOTER_TEXT', $invoiceFooter, 'chaine', 0, '', $conf->entity);
 
 	setEventMessages($langs->trans("SetupSaved"), null, 'mesgs');
 	header("Location: ".$_SERVER["PHP_SELF"]);
@@ -100,19 +119,80 @@ print load_fiche_titre($langs->trans("RepairPlusSetup"), $linkback, 'title_setup
 $head = repairplusAdminPrepareHead();
 print dol_get_fiche_head($head, 'settings', $langs->trans("RepairPlusSetup"), -1, 'fa-tools');
 
+$curBusinessType = getDolGlobalString('REPAIRPLUS_BUSINESS_TYPE', 'general');
+if (!isset($businessProfiles[$curBusinessType])) {
+	$curBusinessType = 'general';
+}
+$curWarDays = getDolGlobalInt('REPAIRPLUS_DEFAULT_WARRANTY_DAYS', 30);
+$curWarKm = getDolGlobalInt('REPAIRPLUS_DEFAULT_WARRANTY_KM', 2000);
+$curAllowExpired = getDolGlobalInt('REPAIRPLUS_ALLOW_EXPIRED_WARRANTY', 1);
+$curWarrantyClaimFooter = getDolGlobalString('REPAIRPLUS_WARRANTY_CLAIM_FOOTER_TEXT', '');
+
 $curWidth = getDolGlobalString('REPAIRPLUS_TICKET_WIDTH', '80mm');
 $curBold = getDolGlobalInt('REPAIRPLUS_TICKET_BOLD', 0);
 $curTakepos = getDolGlobalInt('REPAIRPLUS_ENABLE_TAKEPOS', 1);
 $curWh = getDolGlobalInt('REPAIRPLUS_DEFAULT_WAREHOUSE', 0);
 $curWarranty = getDolGlobalString('REPAIRPLUS_WARRANTY_TEXT', '');
+$curInvoiceFooter = getDolGlobalString('REPAIRPLUS_INVOICE_FOOTER_TEXT', '');
 
 print '<form method="post" action="'.$_SERVER["PHP_SELF"].'">';
 print '<input type="hidden" name="token" value="'.newToken().'">';
 print '<input type="hidden" name="action" value="update">';
 
+// -----------------------------------------------------------------
+// Section 1: Business Profile
+// -----------------------------------------------------------------
+print '<table class="noborder centpercent marginbottomonly">';
+print '<tr class="liste_titre">';
+print '<td colspan="2"><span class="fa fa-industry paddingright"></span>'.$langs->trans("RppSetupProfileSection").'</td>';
+print '</tr>';
+
+print '<tr class="oddeven">';
+print '<td class="width40p">'.$langs->trans("RppSetupBusinessType").'</td>';
+print '<td>';
+print '<select name="REPAIRPLUS_BUSINESS_TYPE" class="flat minwidth300">';
+foreach ($businessProfiles as $pCode => $pDef) {
+	print '<option value="'.dol_escape_htmltag($pCode).'"'.($curBusinessType === $pCode ? ' selected' : '').'>'.dol_escape_htmltag($pDef['label']).'</option>';
+}
+print '</select>';
+print '</td></tr>';
+print '</table><br>';
+
+// -----------------------------------------------------------------
+// Section 2: Warranties & Post-Delivery Service
+// -----------------------------------------------------------------
+print '<table class="noborder centpercent marginbottomonly">';
+print '<tr class="liste_titre">';
+print '<td colspan="2"><span class="fa fa-shield-alt paddingright"></span>'.$langs->trans("RppSetupWarrantySection").'</td>';
+print '</tr>';
+
+print '<tr class="oddeven">';
+print '<td class="width40p">'.$langs->trans("RppSetupDefaultWarrantyDays").'</td>';
+print '<td><input type="number" min="0" step="1" name="REPAIRPLUS_DEFAULT_WARRANTY_DAYS" class="flat width100" value="'.((int) $curWarDays).'"></td>';
+print '</tr>';
+
+print '<tr class="oddeven">';
+print '<td>'.$langs->trans("RppSetupDefaultWarrantyKm").'</td>';
+print '<td><input type="number" min="0" step="100" name="REPAIRPLUS_DEFAULT_WARRANTY_KM" class="flat width100" value="'.((int) $curWarKm).'"></td>';
+print '</tr>';
+
+print '<tr class="oddeven">';
+print '<td>'.$langs->trans("RppSetupAllowExpiredWarranty").'</td>';
+print '<td><input type="checkbox" name="REPAIRPLUS_ALLOW_EXPIRED_WARRANTY" value="1"'.($curAllowExpired ? ' checked' : '').'></td>';
+print '</tr>';
+
+print '<tr class="oddeven">';
+print '<td>'.$langs->trans("RppSetupWarrantyClaimFooterText").'</td>';
+print '<td><textarea name="REPAIRPLUS_WARRANTY_CLAIM_FOOTER_TEXT" class="flat quatrevingtpercent" rows="3">'.dol_escape_htmltag($curWarrantyClaimFooter).'</textarea></td>';
+print '</tr>';
+print '</table><br>';
+
+// -----------------------------------------------------------------
+// Section 3: General & Thermal Ticket Settings
+// -----------------------------------------------------------------
 print '<table class="noborder centpercent">';
 print '<tr class="liste_titre">';
-print '<td>'.$langs->trans("Parameter").'</td>';
+print '<td class="width40p"><span class="fa fa-print paddingright"></span>'.$langs->trans("RppSetupGeneralSection").'</td>';
 print '<td>'.$langs->trans("Value").'</td>';
 print '</tr>';
 
@@ -150,10 +230,16 @@ foreach ($warehouses as $wid => $wlabel) {
 print '</select>';
 print '</td></tr>';
 
-// Warranty footer text
+// Service order ticket footer text
 print '<tr class="oddeven">';
 print '<td>'.$langs->trans("RppSetupWarrantyText").'</td>';
 print '<td><textarea name="REPAIRPLUS_WARRANTY_TEXT" class="flat quatrevingtpercent" rows="3">'.dol_escape_htmltag($curWarranty).'</textarea></td>';
+print '</tr>';
+
+// Final invoice ticket footer text
+print '<tr class="oddeven">';
+print '<td>'.$langs->trans("RppSetupInvoiceFooterText").'</td>';
+print '<td><textarea name="REPAIRPLUS_INVOICE_FOOTER_TEXT" class="flat quatrevingtpercent" rows="3">'.dol_escape_htmltag($curInvoiceFooter).'</textarea></td>';
 print '</tr>';
 
 print '</table>';

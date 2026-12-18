@@ -108,16 +108,19 @@ if ($cancel) {
 
 // Create new repair order (+ optional advance invoice & payment)
 if ($action == 'add' && $permtowrite) {
+	$createProfileCfg = repairplus_get_profile_config('', $langs);
 	$selSocId = GETPOSTINT('fk_soc');
 	$custName = trim((string) GETPOST('customer_name', 'alphanohtml'));
 	$custIdProf = trim((string) GETPOST('customer_idprof', 'alphanohtml'));
 	$custPhone = trim((string) GETPOST('customer_phone', 'alphanohtml'));
 	$custAddress = trim((string) GETPOST('customer_address', 'alphanohtml'));
 
+	$object->business_profile = (string) $createProfileCfg['code'];
 	$object->device_type = trim((string) GETPOST('device_type', 'alphanohtml'));
 	$object->device_brand = trim((string) GETPOST('device_brand', 'alphanohtml'));
 	$object->device_model = trim((string) GETPOST('device_model', 'alphanohtml'));
 	$object->device_serial = trim((string) GETPOST('device_serial', 'alphanohtml'));
+	$object->setProfileDataArray(repairplus_collect_profile_post($createProfileCfg));
 	$object->issue_description = trim((string) GETPOST('issue_description', 'alphanohtml'));
 	$object->accessories = trim((string) GETPOST('accessories', 'alphanohtml'));
 	$object->technical_report = trim((string) GETPOST('technical_report', 'alphanohtml'));
@@ -170,6 +173,7 @@ if ($action == 'add' && $permtowrite) {
 
 // Update header / technical report / status
 if ($action == 'update' && $permtowrite && $object->id > 0) {
+	$editProfileCfg = repairplus_get_profile_config($object->business_profile, $langs);
 	$object->customer_name = trim((string) GETPOST('customer_name', 'alphanohtml'));
 	$object->customer_idprof = trim((string) GETPOST('customer_idprof', 'alphanohtml'));
 	$object->customer_phone = trim((string) GETPOST('customer_phone', 'alphanohtml'));
@@ -178,9 +182,14 @@ if ($action == 'update' && $permtowrite && $object->id > 0) {
 	$object->device_brand = trim((string) GETPOST('device_brand', 'alphanohtml'));
 	$object->device_model = trim((string) GETPOST('device_model', 'alphanohtml'));
 	$object->device_serial = trim((string) GETPOST('device_serial', 'alphanohtml'));
+	$mergedExtra = array_merge($object->getProfileDataArray(), repairplus_collect_profile_post($editProfileCfg));
+	$object->setProfileDataArray($mergedExtra);
 	$object->issue_description = trim((string) GETPOST('issue_description', 'alphanohtml'));
 	$object->accessories = trim((string) GETPOST('accessories', 'alphanohtml'));
 	$object->technical_report = trim((string) GETPOST('technical_report', 'alphanohtml'));
+	if (GETPOSTISSET('fk_user_tech')) {
+		$object->fk_user_tech = GETPOSTINT('fk_user_tech');
+	}
 	$dtStart = repairplus_getpost_datetime('date_start');
 	$dtEnd = repairplus_getpost_datetime('date_end_planned');
 	if ($dtStart > 0) {
@@ -209,7 +218,7 @@ if ($action == 'setstatus' && $permtowrite && $object->id > 0) {
 }
 
 // Register advance payment on existing order (if not registered at creation)
-if ($action == 'register_advance' && $permtowrite && $object->id > 0) {
+if ($action == 'register_advance' && $permtowrite && $object->id > 0 && (int) $object->order_kind === RepairOrder::KIND_STANDARD && !in_array((int) $object->status, array(RepairOrder::STATUS_DELIVERED, RepairOrder::STATUS_CANCELED), true)) {
 	$advAmount = (float) price2num(GETPOST('advance_amount', 'alpha'), 'MT');
 	$payMode = GETPOST('paiement_code', 'aZ09');
 	$bankAccId = GETPOSTINT('account_id');
@@ -228,7 +237,7 @@ if ($action == 'register_advance' && $permtowrite && $object->id > 0) {
 }
 
 // Add spare part from stock or service line
-if ($action == 'addline' && $permtowrite && $object->id > 0 && $object->status != RepairOrder::STATUS_DELIVERED) {
+if ($action == 'addline' && $permtowrite && $object->id > 0 && $object->status != RepairOrder::STATUS_DELIVERED && empty($object->fk_facture_final)) {
 	$fk_product = GETPOSTINT('fk_product');
 	$line_type = GETPOSTINT('line_type');
 	$label = trim((string) GETPOST('label', 'alphanohtml'));
@@ -236,8 +245,10 @@ if ($action == 'addline' && $permtowrite && $object->id > 0 && $object->status !
 	$price_ttc = (float) price2num(GETPOST('price_ttc', 'alpha'), 'MU');
 	$tva_tx = (GETPOST('tva_tx', 'alpha') !== '' ? (float) price2num(GETPOST('tva_tx', 'alpha'), 'MU') : -1.0);
 	$fk_wh = GETPOSTINT('line_warehouse');
+	$cost_bearer = GETPOST('cost_bearer', 'aZ09');
+	$fk_user_tech = GETPOSTINT('fk_user_tech');
 
-	$resLine = $object->addLine($user, $fk_product, $label, $qty, $price_ttc, $tva_tx, $line_type, $fk_wh);
+	$resLine = $object->addLine($user, $fk_product, $label, $qty, $price_ttc, $tva_tx, $line_type, $fk_wh, '', $cost_bearer, $fk_user_tech);
 	if ($resLine > 0) {
 		header('Location: '.$_SERVER['PHP_SELF'].'?id='.((int) $object->id));
 		exit;
@@ -246,8 +257,21 @@ if ($action == 'addline' && $permtowrite && $object->id > 0 && $object->status !
 	}
 }
 
+// Update cost bearer on an existing line
+if ($action == 'updatelinebearer' && $permtowrite && $object->id > 0 && $object->status != RepairOrder::STATUS_DELIVERED && empty($object->fk_facture_final)) {
+	$lineid = GETPOSTINT('lineid');
+	$cost_bearer = GETPOST('cost_bearer', 'aZ09');
+	$fk_user_tech = GETPOSTINT('fk_user_tech');
+	if ($object->updateLineCostBearer($user, $lineid, $cost_bearer, $fk_user_tech) > 0) {
+		header('Location: '.$_SERVER['PHP_SELF'].'?id='.((int) $object->id));
+		exit;
+	} else {
+		setEventMessages($langs->trans($object->error ? $object->error : 'Error'), null, 'errors');
+	}
+}
+
 // Delete line
-if ($action == 'deleteline' && $permtowrite && $object->id > 0 && $object->status != RepairOrder::STATUS_DELIVERED) {
+if ($action == 'deleteline' && $permtowrite && $object->id > 0 && $object->status != RepairOrder::STATUS_DELIVERED && empty($object->fk_facture_final)) {
 	$lineid = GETPOSTINT('lineid');
 	if ($object->deleteLine($user, $lineid) > 0) {
 		header('Location: '.$_SERVER['PHP_SELF'].'?id='.((int) $object->id));
@@ -255,8 +279,48 @@ if ($action == 'deleteline' && $permtowrite && $object->id > 0 && $object->statu
 	}
 }
 
+// Close zero-charge warranty / post-delivery order without creating a $0 Facture
+if ($action == 'close_warranty_zero' && $permtowrite && $object->id > 0) {
+	$resClose = $object->closeWarrantyWithoutInvoice($user);
+	if ($resClose > 0) {
+		setEventMessages($langs->trans('RppMsgWarrantyClosedZero', $object->ref), null, 'mesgs');
+		header('Location: '.$_SERVER['PHP_SELF'].'?id='.((int) $object->id).'&autoprint_warranty=1');
+		exit;
+	} else {
+		setEventMessages($langs->trans($object->error ? $object->error : 'Error'), $object->errors, 'errors');
+	}
+}
+
+// Open linked warranty / post-delivery order from a delivered order
+if ($action == 'create_warranty' && $permtowrite && $object->id > 0) {
+	$curKm = GETPOSTINT('current_km');
+	$wIssue = trim((string) GETPOST('warranty_issue', 'alphanohtml'));
+	$defBearer = GETPOST('default_cost_bearer', 'aZ09');
+	$techId = GETPOSTINT('fk_user_tech');
+
+	$newGarId = $object->createWarrantyOrder($user, $wIssue, $curKm, $defBearer, $techId);
+	if ($newGarId > 0) {
+		$garObj = new RepairOrder($db);
+		$garObj->fetch($newGarId);
+		setEventMessages($langs->trans('RppMsgWarrantyCreated', $garObj->ref), null, 'mesgs');
+		header('Location: '.$_SERVER['PHP_SELF'].'?id='.((int) $newGarId));
+		exit;
+	} else {
+		setEventMessages($langs->trans($object->error ? $object->error : 'Error'), $object->errors, 'errors');
+	}
+}
+
 // Finalize, generate Final Invoice, deduct advance & spare parts stock, and record final payment
 if ($action == 'finalize_bill' && $permtowrite && $object->id > 0) {
+	if (GETPOSTISSET('warranty_days')) {
+		$object->warranty_days = max(0, GETPOSTINT('warranty_days'));
+	}
+	if (GETPOSTISSET('warranty_km')) {
+		$object->warranty_km = max(0, GETPOSTINT('warranty_km'));
+	}
+	if (GETPOST('delivery_odometer_km', 'alpha') !== '') {
+		$object->odometer_km = max(0, GETPOSTINT('delivery_odometer_km'));
+	}
 	$payMode = GETPOST('final_paiement_code', 'aZ09');
 	$bankAccId = GETPOSTINT('final_account_id');
 	$payAmount = (GETPOST('final_pay_amount', 'alpha') !== '' ? (float) price2num(GETPOST('final_pay_amount', 'alpha'), 'MT') : -1.0);
@@ -267,7 +331,12 @@ if ($action == 'finalize_bill' && $permtowrite && $object->id > 0) {
 		$fInv = new Facture($db);
 		$fInv->fetch($finalFacId);
 		setEventMessages($langs->trans('RppMsgFinalInvoiceCreated', $fInv->ref), null, 'mesgs');
-		header('Location: '.$_SERVER['PHP_SELF'].'?id='.((int) $object->id).'&autoprint_invoice=1');
+		$printParam = ((int) $object->order_kind !== RepairOrder::KIND_STANDARD ? 'autoprint_warranty=1' : 'autoprint_invoice=1');
+		header('Location: '.$_SERVER['PHP_SELF'].'?id='.((int) $object->id).'&'.$printParam);
+		exit;
+	} elseif ($finalFacId === 0) {
+		setEventMessages($langs->trans('RppMsgWarrantyClosedZero', $object->ref), null, 'mesgs');
+		header('Location: '.$_SERVER['PHP_SELF'].'?id='.((int) $object->id).'&autoprint_warranty=1');
 		exit;
 	} else {
 		setEventMessages($langs->trans($object->error ? $object->error : 'Error'), $object->errors, 'errors');
@@ -275,7 +344,7 @@ if ($action == 'finalize_bill' && $permtowrite && $object->id > 0) {
 }
 
 // Delete order
-if ($action == 'delete' && $permtodelete && $object->id > 0 && empty($object->fk_facture_final)) {
+if ($action == 'delete' && $permtodelete && $object->id > 0 && $object->status != RepairOrder::STATUS_DELIVERED && empty($object->fk_facture_final) && empty($object->fk_facture_advance) && count($object->fetchChildWarrantyOrders()) === 0) {
 	if ($object->delete($user) > 0) {
 		header('Location: '.dol_buildpath('/repairplus/order_list.php', 1));
 		exit;
@@ -293,6 +362,9 @@ if ($defaultWhId <= 0 && !empty($warehouses)) {
 	reset($warehouses);
 	$defaultWhId = (int) key($warehouses);
 }
+
+$costBearers = repairplus_get_cost_bearers($langs);
+$internalUsers = repairplus_get_internal_users($db);
 
 $ajaxUrl = dol_buildpath('/repairplus/ajax_repair.php', 1);
 $ticketUrl = dol_buildpath('/repairplus/ticket.php', 1);
@@ -352,17 +424,36 @@ if ($action == 'create') {
 	print '</table>';
 	print '</div>';
 
-	// 2. Device Card
+	// 2. Device / Vehicle Card (Profile-aware)
+	$createProfile = repairplus_get_profile_config('', $langs);
 	print '<div class="rpp-card">';
-	print '<h3><span class="fa fa-laptop paddingrightonly"></span>'.$langs->trans('RppDeviceSection').'</h3>';
+	print '<h3><span class="fa '.dol_escape_htmltag($createProfile['icon']).' paddingrightonly"></span>'.dol_escape_htmltag($createProfile['section_title']).' <span class="small opacitymedium">('.dol_escape_htmltag($createProfile['label']).')</span></h3>';
 	print '<table class="border centpercent">';
-	print '<tr><td class="titlefieldcreate fieldrequired">'.$langs->trans('RppDeviceType').'</td><td><input type="text" name="device_type" class="flat minwidth200" required placeholder="Ej: Laptop, Celular, TV, Impresora..." value="'.dol_escape_htmltag((string) $object->device_type).'"></td></tr>';
-	print '<tr><td>'.$langs->trans('RppDeviceBrand').' / '.$langs->trans('RppDeviceModel').'</td><td>';
-	print '<input type="text" name="device_brand" class="flat maxwidth125" placeholder="'.$langs->trans('RppDeviceBrand').'" value="'.dol_escape_htmltag((string) $object->device_brand).'"> ';
-	print '<input type="text" name="device_model" class="flat maxwidth150" placeholder="'.$langs->trans('RppDeviceModel').'" value="'.dol_escape_htmltag((string) $object->device_model).'">';
+	print '<tr><td class="titlefieldcreate fieldrequired">'.dol_escape_htmltag($createProfile['fields']['device_type']['label']).'</td><td><input type="text" name="device_type" class="flat minwidth200" required placeholder="'.dol_escape_htmltag($createProfile['fields']['device_type']['placeholder']).'" value="'.dol_escape_htmltag((string) $object->device_type).'"></td></tr>';
+	print '<tr><td>'.dol_escape_htmltag($createProfile['fields']['device_brand']['label']).' / '.dol_escape_htmltag($createProfile['fields']['device_model']['label']).'</td><td>';
+	print '<input type="text" name="device_brand" class="flat maxwidth125" placeholder="'.dol_escape_htmltag($createProfile['fields']['device_brand']['placeholder']).'" value="'.dol_escape_htmltag((string) $object->device_brand).'"> ';
+	print '<input type="text" name="device_model" class="flat maxwidth150" placeholder="'.dol_escape_htmltag($createProfile['fields']['device_model']['placeholder']).'" value="'.dol_escape_htmltag((string) $object->device_model).'">';
 	print '</td></tr>';
-	print '<tr><td>'.$langs->trans('RppDeviceSerial').'</td><td><input type="text" name="device_serial" class="flat minwidth200" placeholder="S/N o IMEI" value="'.dol_escape_htmltag((string) $object->device_serial).'"></td></tr>';
-	print '<tr><td>'.$langs->trans('RppAccessories').'</td><td><input type="text" name="accessories" class="flat minwidth250" placeholder="Ej: Cargador, forro, cable..." value="'.dol_escape_htmltag((string) $object->accessories).'"></td></tr>';
+	print '<tr><td>'.dol_escape_htmltag($createProfile['fields']['device_serial']['label']).'</td><td><input type="text" name="device_serial" class="flat minwidth200" placeholder="'.dol_escape_htmltag($createProfile['fields']['device_serial']['placeholder']).'" value="'.dol_escape_htmltag((string) $object->device_serial).'"></td></tr>';
+	if (!empty($createProfile['extra_fields'])) {
+		foreach ($createProfile['extra_fields'] as $efKey => $efDef) {
+			$efVal = $object->getExtraFieldValue($efKey);
+			print '<tr><td>'.dol_escape_htmltag($efDef['label']).'</td><td>';
+			if ($efDef['type'] === 'select' && !empty($efDef['options'])) {
+				print '<select name="'.dol_escape_htmltag($efKey).'" class="flat minwidth150">';
+				foreach ($efDef['options'] as $optK => $optL) {
+					print '<option value="'.dol_escape_htmltag((string) $optK).'"'.((string) $efVal === (string) $optK ? ' selected' : '').'>'.dol_escape_htmltag((string) $optL).'</option>';
+				}
+				print '</select>';
+			} elseif ($efDef['type'] === 'number') {
+				print '<input type="number" step="1" min="0" name="'.dol_escape_htmltag($efKey).'" class="flat minwidth150" placeholder="'.dol_escape_htmltag(isset($efDef['placeholder']) ? $efDef['placeholder'] : '').'" value="'.dol_escape_htmltag($efVal).'">';
+			} else {
+				print '<input type="text" name="'.dol_escape_htmltag($efKey).'" class="flat minwidth200" placeholder="'.dol_escape_htmltag(isset($efDef['placeholder']) ? $efDef['placeholder'] : '').'" value="'.dol_escape_htmltag($efVal).'">';
+			}
+			print '</td></tr>';
+		}
+	}
+	print '<tr><td>'.dol_escape_htmltag($createProfile['fields']['accessories']['label']).'</td><td><input type="text" name="accessories" class="flat minwidth250" placeholder="'.dol_escape_htmltag($createProfile['fields']['accessories']['placeholder']).'" value="'.dol_escape_htmltag((string) $object->accessories).'"></td></tr>';
 	print '<tr><td class="fieldrequired">'.$langs->trans('RppIssueDescription').'</td><td><textarea name="issue_description" class="flat minwidth250" rows="2" required placeholder="Describa la falla reportada o revisión solicitada...">'.dol_escape_htmltag((string) $object->issue_description).'</textarea></td></tr>';
 	print '</table>';
 	print '</div>';
@@ -414,11 +505,29 @@ if ($action == 'create') {
 	// ============================================================
 	// VIEW & MANAGE EXISTING REPAIR ORDER
 	// ============================================================
+	$isWarrantyOrder = ((int) $object->order_kind !== RepairOrder::KIND_STANDARD);
+	$viewProfile = repairplus_get_profile_config($object->business_profile, $langs);
+	$parentOrder = null;
+	if ((int) $object->fk_parent_order > 0) {
+		$tmpP = new RepairOrder($db);
+		if ($tmpP->fetch((int) $object->fk_parent_order) > 0) {
+			$parentOrder = $tmpP;
+		}
+	}
+
 	$head = repairplusOrderPrepareHead($object);
 	print dol_get_fiche_head($head, 'card', $langs->trans('RppTabOrderCard'), -1, 'fa-tools');
 
 	$linkback = '<a href="'.dol_buildpath('/repairplus/order_list.php', 1).'">'.$langs->trans('BackToList').'</a>';
 	$morehtmlref = '<div class="refidno">';
+	if ((int) $object->order_kind === RepairOrder::KIND_WARRANTY) {
+		$morehtmlref .= '<span class="badge badge-status4">'.$langs->trans('RppOrderKindWarranty').'</span> ';
+	} elseif ((int) $object->order_kind === RepairOrder::KIND_POST_DELIVERY) {
+		$morehtmlref .= '<span class="badge badge-status1">'.$langs->trans('RppOrderKindPostDelivery').'</span> ';
+	}
+	if ($parentOrder) {
+		$morehtmlref .= $langs->trans('RppParentOrder').': <a href="'.$_SERVER['PHP_SELF'].'?id='.((int) $parentOrder->id).'"><b>'.dol_escape_htmltag($parentOrder->ref).'</b></a> &nbsp;|&nbsp; ';
+	}
 	$morehtmlref .= dol_escape_htmltag($object->customer_name);
 	if ($object->customer_idprof) {
 		$morehtmlref .= ' ('.dol_escape_htmltag($object->customer_idprof).')';
@@ -433,6 +542,11 @@ if ($action == 'create') {
 	print '<a class="butAction" target="_blank" href="'.dol_escape_htmltag($ticketUrl.'?id='.((int) $object->id).'&type=service&width=80mm').'">🖨 '.$langs->trans('RppBtnPrintServiceTicket').' (80mm)</a>';
 	print '<a class="butAction" target="_blank" href="'.dol_escape_htmltag($ticketUrl.'?id='.((int) $object->id).'&type=service&width=58mm').'">🖨 '.$langs->trans('RppBtnPrintServiceTicket').' (58mm)</a>';
 
+	if ($isWarrantyOrder) {
+		print '<a class="butAction" style="background:#0284c7; color:#fff;" target="_blank" href="'.dol_escape_htmltag($ticketUrl.'?id='.((int) $object->id).'&type=warranty&width=80mm').'">🛡 '.$langs->trans('RppBtnPrintWarrantyTicket').' (80mm)</a>';
+		print '<a class="butAction" style="background:#0284c7; color:#fff;" target="_blank" href="'.dol_escape_htmltag($ticketUrl.'?id='.((int) $object->id).'&type=warranty&width=58mm').'">🛡 '.$langs->trans('RppBtnPrintWarrantyTicket').' (58mm)</a>';
+	}
+
 	if ($object->fk_facture_final > 0) {
 		print '<a class="butAction" style="background:#198754; color:#fff;" target="_blank" href="'.dol_escape_htmltag($ticketUrl.'?id='.((int) $object->id).'&type=invoice&width=80mm').'">🧾 '.$langs->trans('RppBtnPrintInvoiceTicket').' (80mm)</a>';
 		print '<a class="butAction" style="background:#198754; color:#fff;" target="_blank" href="'.dol_escape_htmltag($ticketUrl.'?id='.((int) $object->id).'&type=invoice&width=58mm').'">🧾 '.$langs->trans('RppBtnPrintInvoiceTicket').' (58mm)</a>';
@@ -444,7 +558,7 @@ if ($action == 'create') {
 	if ($permtowrite && $object->status == RepairOrder::STATUS_IN_PROGRESS) {
 		print '<a class="butAction" href="'.$_SERVER['PHP_SELF'].'?id='.((int) $object->id).'&action=setstatus&status='.RepairOrder::STATUS_READY.'&token='.newToken().'">'.$langs->trans('RppBtnMarkReady').'</a>';
 	}
-	if ($permtodelete && empty($object->fk_facture_final)) {
+	if ($permtodelete && $object->status != RepairOrder::STATUS_DELIVERED && empty($object->fk_facture_final) && empty($object->fk_facture_advance)) {
 		print '<a class="butActionDelete" href="'.$_SERVER['PHP_SELF'].'?id='.((int) $object->id).'&action=delete&token='.newToken().'" onclick="return confirm(\'¿Eliminar esta orden de servicio?\');">'.$langs->trans('Delete').'</a>';
 	}
 	print '</div>';
@@ -509,19 +623,44 @@ if ($action == 'create') {
 	print '</table>';
 	print '</div>';
 
-	// Right: Device & Technical Diagnosis
+	// Right: Device / Vehicle & Technical Diagnosis (Profile-aware)
 	print '<div class="rpp-card">';
-	print '<h3><span class="fa fa-laptop paddingrightonly"></span>'.$langs->trans('RppDeviceSection').'</h3>';
+	print '<h3><span class="fa '.dol_escape_htmltag($viewProfile['icon']).' paddingrightonly"></span>'.dol_escape_htmltag($viewProfile['section_title']).' <span class="small opacitymedium">('.dol_escape_htmltag($viewProfile['label']).')</span></h3>';
 	print '<table class="border centpercent">';
-	print '<tr><td class="titlefield">'.$langs->trans('RppDeviceType').'</td><td><input type="text" name="device_type" class="flat minwidth200" value="'.dol_escape_htmltag($object->device_type).'"></td></tr>';
-	print '<tr><td>'.$langs->trans('RppDeviceBrand').' / '.$langs->trans('RppDeviceModel').'</td><td>';
+	print '<tr><td class="titlefield">'.dol_escape_htmltag($viewProfile['fields']['device_type']['label']).'</td><td><input type="text" name="device_type" class="flat minwidth200" value="'.dol_escape_htmltag($object->device_type).'"></td></tr>';
+	print '<tr><td>'.dol_escape_htmltag($viewProfile['fields']['device_brand']['label']).' / '.dol_escape_htmltag($viewProfile['fields']['device_model']['label']).'</td><td>';
 	print '<input type="text" name="device_brand" class="flat maxwidth125" value="'.dol_escape_htmltag($object->device_brand).'"> ';
 	print '<input type="text" name="device_model" class="flat maxwidth150" value="'.dol_escape_htmltag($object->device_model).'">';
 	print '</td></tr>';
-	print '<tr><td>'.$langs->trans('RppDeviceSerial').'</td><td><input type="text" name="device_serial" class="flat minwidth200" value="'.dol_escape_htmltag($object->device_serial).'"></td></tr>';
-	print '<tr><td>'.$langs->trans('RppAccessories').'</td><td><input type="text" name="accessories" class="flat minwidth250" value="'.dol_escape_htmltag($object->accessories).'"></td></tr>';
+	print '<tr><td>'.dol_escape_htmltag($viewProfile['fields']['device_serial']['label']).'</td><td><input type="text" name="device_serial" class="flat minwidth200" value="'.dol_escape_htmltag($object->device_serial).'"></td></tr>';
+	if (!empty($viewProfile['extra_fields'])) {
+		foreach ($viewProfile['extra_fields'] as $efKey => $efDef) {
+			$efVal = $object->getExtraFieldValue($efKey);
+			print '<tr><td>'.dol_escape_htmltag($efDef['label']).'</td><td>';
+			if ($efDef['type'] === 'select' && !empty($efDef['options'])) {
+				print '<select name="'.dol_escape_htmltag($efKey).'" class="flat minwidth150">';
+				foreach ($efDef['options'] as $optK => $optL) {
+					print '<option value="'.dol_escape_htmltag((string) $optK).'"'.((string) $efVal === (string) $optK ? ' selected' : '').'>'.dol_escape_htmltag((string) $optL).'</option>';
+				}
+				print '</select>';
+			} elseif ($efDef['type'] === 'number') {
+				print '<input type="number" step="1" min="0" name="'.dol_escape_htmltag($efKey).'" class="flat minwidth150" value="'.dol_escape_htmltag($efVal).'">';
+			} else {
+				print '<input type="text" name="'.dol_escape_htmltag($efKey).'" class="flat minwidth200" value="'.dol_escape_htmltag($efVal).'">';
+			}
+			print '</td></tr>';
+		}
+	}
+	print '<tr><td>'.dol_escape_htmltag($viewProfile['fields']['accessories']['label']).'</td><td><input type="text" name="accessories" class="flat minwidth250" value="'.dol_escape_htmltag($object->accessories).'"></td></tr>';
 	print '<tr><td>'.$langs->trans('RppIssueDescription').'</td><td><textarea name="issue_description" class="flat minwidth250" rows="2">'.dol_escape_htmltag($object->issue_description).'</textarea></td></tr>';
 	print '<tr><td><b>'.$langs->trans('RppTechnicalReport').'</b></td><td><textarea name="technical_report" class="flat minwidth250" rows="2" placeholder="Diagnóstico técnico y trabajos realizados...">'.dol_escape_htmltag($object->technical_report).'</textarea></td></tr>';
+	if (!empty($internalUsers)) {
+		print '<tr><td>'.$langs->trans('RppAssignedTech').'</td><td><select name="fk_user_tech" class="flat minwidth200"><option value="0">--</option>';
+		foreach ($internalUsers as $uId => $uName) {
+			print '<option value="'.((int) $uId).'"'.((int) $object->fk_user_tech === (int) $uId ? ' selected' : '').'>'.dol_escape_htmltag($uName).'</option>';
+		}
+		print '</select></td></tr>';
+	}
 	print '</table>';
 	if ($permtowrite) {
 		print '<div class="right" style="margin-top:8px;"><button type="submit" class="button"><span class="fa fa-save paddingrightonly"></span>'.$langs->trans('Save').'</button></div>';
@@ -532,7 +671,7 @@ if ($action == 'create') {
 	print '</form>';
 
 	// Optional: Register Advance Payment if not yet registered
-	if ($permtowrite && empty($object->fk_facture_advance) && empty($object->fk_facture_final)) {
+	if ($permtowrite && !$isWarrantyOrder && !in_array((int) $object->status, array(RepairOrder::STATUS_DELIVERED, RepairOrder::STATUS_CANCELED), true) && empty($object->fk_facture_advance) && empty($object->fk_facture_final)) {
 		print '<div class="rpp-card" style="margin-bottom:16px; background:#f0f9ff; border-color:#bae6fd;">';
 		print '<form method="post" action="'.$_SERVER['PHP_SELF'].'?id='.((int) $object->id).'" style="display:flex; flex-wrap:wrap; gap:10px; align-items:center;">';
 		print '<input type="hidden" name="token" value="'.newToken().'">';
@@ -559,7 +698,7 @@ if ($action == 'create') {
 	print '<div class="rpp-card" style="margin-bottom:16px;">';
 	print '<h3><span class="fa fa-boxes paddingrightonly"></span>'.$langs->trans('RppLinesSection').'</h3>';
 
-	if ($permtowrite && $object->status != RepairOrder::STATUS_DELIVERED) {
+	if ($permtowrite && $object->status != RepairOrder::STATUS_DELIVERED && empty($object->fk_facture_final)) {
 		print '<form method="post" action="'.$_SERVER['PHP_SELF'].'?id='.((int) $object->id).'" style="background:#f8fafc; padding:10px; border:1px solid #e2e8f0; border-radius:6px; margin-bottom:12px;">';
 		print '<input type="hidden" name="token" value="'.newToken().'">';
 		print '<input type="hidden" name="action" value="addline">';
@@ -597,6 +736,28 @@ if ($action == 'create') {
 			print '</select></div>';
 		}
 
+		if ($isWarrantyOrder) {
+			$isExpiredStrict = (((int) $object->order_kind === RepairOrder::KIND_POST_DELIVERY || ($object->warranty_valid !== null && (int) $object->warranty_valid === 0)) && !getDolGlobalInt('REPAIRPLUS_ALLOW_EXPIRED_WARRANTY', 1));
+			print '<div><label class="small"><b>'.$langs->trans('RppCostBearer').'</b></label><br>';
+			print '<select name="cost_bearer" class="flat maxwidth150">';
+			foreach ($costBearers as $bCode => $bLabel) {
+				if ($isExpiredStrict && $bCode !== RepairOrder::BEARER_CUSTOMER) {
+					continue;
+				}
+				print '<option value="'.dol_escape_htmltag($bCode).'"'.($object->default_cost_bearer === $bCode ? ' selected' : '').'>'.dol_escape_htmltag($bLabel).'</option>';
+			}
+			print '</select></div>';
+
+			if (!empty($internalUsers)) {
+				print '<div><label class="small"><b>'.$langs->trans('RppAssignedTech').'</b></label><br>';
+				print '<select name="fk_user_tech" class="flat maxwidth150"><option value="0">--</option>';
+				foreach ($internalUsers as $uId => $uName) {
+					print '<option value="'.((int) $uId).'"'.((int) $object->fk_user_tech === (int) $uId ? ' selected' : '').'>'.dol_escape_htmltag($uName).'</option>';
+				}
+				print '</select></div>';
+			}
+		}
+
 		print '<div><button type="submit" class="butAction" style="margin:0;"><span class="fa fa-plus paddingrightonly"></span>Agregar</button></div>';
 		print '</div>';
 		print '</form>';
@@ -606,6 +767,9 @@ if ($action == 'create') {
 	print '<tr class="liste_titre">';
 	print '<th>Tipo</th>';
 	print '<th>'.$langs->trans('RppLabel').'</th>';
+	if ($isWarrantyOrder) {
+		print '<th>'.$langs->trans('RppCostBearer').'</th>';
+	}
 	print '<th class="right">'.$langs->trans('RppQty').'</th>';
 	print '<th class="right">'.$langs->trans('RppUnitPriceTTC').'</th>';
 	print '<th class="right">'.$langs->trans('RppVatRate').'</th>';
@@ -623,45 +787,97 @@ if ($action == 'create') {
 				print ' <span class="small opacitymedium">('.$langs->trans('RppStockAvailable').': '.price2num($line->product_stock, 'MS').')</span>';
 			}
 			print '</td>';
+			if ($isWarrantyOrder) {
+				print '<td>'.repairplus_render_bearer_badge($line->cost_bearer, $langs, $line->tech_fullname);
+				if ((float) $line->unit_cost_ht > 0) {
+					print '<br><span class="small opacitymedium">PMP: '.repairplus_ticket_amount((float) $line->unit_cost_ht * (float) $line->qty, $conf->currency).'</span>';
+				}
+				print '</td>';
+			}
 			print '<td class="right">'.price2num($line->qty, 'MS').'</td>';
 			print '<td class="right">'.repairplus_ticket_amount($line->price_ttc, $conf->currency).'</td>';
 			print '<td class="right">'.price2num($line->tva_tx, 'MU').'%</td>';
 			print '<td class="right"><b>'.repairplus_ticket_amount($line->total_ttc, $conf->currency).'</b></td>';
 			print '<td class="center">';
-			if ($permtowrite && $object->status != RepairOrder::STATUS_DELIVERED) {
+			if ($permtowrite && $object->status != RepairOrder::STATUS_DELIVERED && empty($object->fk_facture_final)) {
 				print '<a href="'.$_SERVER['PHP_SELF'].'?id='.((int) $object->id).'&action=deleteline&lineid='.((int) $line->id).'&token='.newToken().'"><span class="fa fa-trash"></span></a>';
 			}
 			print '</td>';
 			print '</tr>';
 		}
 	} else {
-		print '<tr><td colspan="7" class="center opacitymedium">'.$langs->trans('RppNoLinesYet').'</td></tr>';
+		print '<tr><td colspan="'.($isWarrantyOrder ? 8 : 7).'" class="center opacitymedium">'.$langs->trans('RppNoLinesYet').'</td></tr>';
 	}
 	print '</table>';
 	print '</div>';
 
 	// ============================================================
-	// 5. FINANCIAL SUMMARY & FINAL INVOICE / PAYMENT SECTION
+	// 5. FINANCIAL SUMMARY & FINAL INVOICE / WARRANTY CLOSE SECTION
 	// ============================================================
 	$remainToPay = $object->getRemainingToPay();
+	$payableTotals = $object->getCustomerPayableTotals();
+	$bearerTotals = $object->getAssumedTotalsByBearer();
+	$assumedTotalTtc = max(0.0, (float) $object->total_ttc - (float) $payableTotals['ttc']);
 
 	print '<div class="rpp-grid">';
 	print '<div class="rpp-summary-box">';
 	print '<div class="rpp-summary-row"><span>'.$langs->trans('RppTicketSubtotal').':</span><span>'.repairplus_ticket_amount($object->total_ht, $conf->currency).'</span></div>';
 	print '<div class="rpp-summary-row"><span>'.$langs->trans('RppTicketVat').':</span><span>'.repairplus_ticket_amount($object->total_tva, $conf->currency).'</span></div>';
 	print '<div class="rpp-summary-row total"><span>'.$langs->trans('RppTotalOrder').':</span><span>'.repairplus_ticket_amount($object->total_ttc, $conf->currency).'</span></div>';
-	print '<div class="rpp-summary-row advance"><span>'.$langs->trans('RppLessAdvance').':</span><span>-'.repairplus_ticket_amount($object->advance_amount, $conf->currency).'</span></div>';
-	print '<div class="rpp-summary-row remain"><span>'.$langs->trans('RppRemainingToPay').':</span><span>'.repairplus_ticket_amount($remainToPay, $conf->currency).'</span></div>';
+	if ($isWarrantyOrder) {
+		print '<div class="rpp-summary-row" style="color:#1e40af; font-weight:600;"><span>'.$langs->trans('RppAssumedAmount').':</span><span>-'.repairplus_ticket_amount($assumedTotalTtc, $conf->currency).'</span></div>';
+		foreach (array(RepairOrder::BEARER_WORKSHOP, RepairOrder::BEARER_TECHNICIAN, RepairOrder::BEARER_SUPPLIER) as $bKey) {
+			if (!empty($bearerTotals[$bKey]['count'])) {
+				print '<div class="rpp-summary-row small opacitymedium" style="padding-left:12px;"><span>↳ '.dol_escape_htmltag($costBearers[$bKey]).' (PMP: '.repairplus_ticket_amount($bearerTotals[$bKey]['cost_ht'], $conf->currency).')</span><span>'.repairplus_ticket_amount($bearerTotals[$bKey]['ttc'], $conf->currency).'</span></div>';
+			}
+		}
+	}
+	if ((float) $object->advance_amount > 0.001 || !$isWarrantyOrder) {
+		print '<div class="rpp-summary-row advance"><span>'.$langs->trans('RppLessAdvance').':</span><span>-'.repairplus_ticket_amount($object->advance_amount, $conf->currency).'</span></div>';
+	}
+	print '<div class="rpp-summary-row remain"><span>'.($isWarrantyOrder ? $langs->trans('RppCustomerPayable') : $langs->trans('RppRemainingToPay')).':</span><span>'.repairplus_ticket_amount($remainToPay, $conf->currency).'</span></div>';
 	print '</div>';
 
 	print '<div class="rpp-card">';
-	if ($object->fk_facture_final > 0) {
-		$fInv = new Facture($db);
-		$fInv->fetch($object->fk_facture_final);
-		print '<h3><span class="fa fa-check-circle" style="color:#198754;"></span> '.$langs->trans('RppStatusDelivered').'</h3>';
-		print '<p>'.$langs->trans('RppFinalInvoice').': '.$fInv->getNomUrl(1).'</p>';
-		print '<p><a class="butAction" style="background:#198754; color:#fff;" target="_blank" href="'.dol_escape_htmltag($ticketUrl.'?id='.((int) $object->id).'&type=invoice&width=80mm').'">🧾 '.$langs->trans('RppBtnPrintInvoiceTicket').' (80mm)</a> ';
-		print '<a class="butAction" style="background:#198754; color:#fff;" target="_blank" href="'.dol_escape_htmltag($ticketUrl.'?id='.((int) $object->id).'&type=invoice&width=58mm').'">🧾 '.$langs->trans('RppBtnPrintInvoiceTicket').' (58mm)</a></p>';
+	if ($object->status == RepairOrder::STATUS_DELIVERED) {
+		print '<h3><span class="fa fa-check-circle" style="color:#198754;"></span> '.($isWarrantyOrder && empty($object->fk_facture_final) ? $langs->trans('RppStatusDeliveredWarranty') : $langs->trans('RppStatusDelivered')).'</h3>';
+		if ($object->fk_facture_final > 0) {
+			$fInv = new Facture($db);
+			$fInv->fetch($object->fk_facture_final);
+			print '<p>'.$langs->trans('RppFinalInvoice').': '.$fInv->getNomUrl(1).'</p>';
+		}
+		if (!empty($object->date_warranty_end) || !empty($object->km_warranty_end)) {
+			print '<p class="small"><b>'.$langs->trans('RppWarrantyValidUntil').':</b> ';
+			$wParts = array();
+			if (!empty($object->date_warranty_end)) {
+				$wParts[] = repairplus_print_date($object->date_warranty_end, '%d/%m/%Y').' ('.((int) $object->warranty_days).'d)';
+			}
+			if (!empty($object->km_warranty_end)) {
+				$wParts[] = ((int) $object->km_warranty_end).' km';
+			}
+			print dol_escape_htmltag(implode(' / ', $wParts)).'</p>';
+		}
+		print '<p>';
+		if ($isWarrantyOrder) {
+			print '<a class="butAction" style="background:#0284c7; color:#fff;" target="_blank" href="'.dol_escape_htmltag($ticketUrl.'?id='.((int) $object->id).'&type=warranty&width=80mm').'">🛡 '.$langs->trans('RppBtnPrintWarrantyTicket').' (80mm)</a> ';
+			print '<a class="butAction" style="background:#0284c7; color:#fff;" target="_blank" href="'.dol_escape_htmltag($ticketUrl.'?id='.((int) $object->id).'&type=warranty&width=58mm').'">🛡 '.$langs->trans('RppBtnPrintWarrantyTicket').' (58mm)</a> ';
+		}
+		if ($object->fk_facture_final > 0) {
+			print '<a class="butAction" style="background:#198754; color:#fff;" target="_blank" href="'.dol_escape_htmltag($ticketUrl.'?id='.((int) $object->id).'&type=invoice&width=80mm').'">🧾 '.$langs->trans('RppBtnPrintInvoiceTicket').' (80mm)</a> ';
+			print '<a class="butAction" style="background:#198754; color:#fff;" target="_blank" href="'.dol_escape_htmltag($ticketUrl.'?id='.((int) $object->id).'&type=invoice&width=58mm').'">🧾 '.$langs->trans('RppBtnPrintInvoiceTicket').' (58mm)</a>';
+		}
+		print '</p>';
+	} elseif ($permtowrite && !empty($object->lines) && $isWarrantyOrder && (float) $payableTotals['ttc'] <= 0.0001) {
+		// Case A: 100% covered warranty / post-delivery -> close without creating a $0 Facture
+		print '<h3><span class="fa fa-shield-alt paddingrightonly" style="color:#0284c7;"></span>'.$langs->trans('RppBtnCloseWarrantyZero').'</h3>';
+		print '<p class="small opacitymedium">El 100% de los repuestos/ajustes de esta orden está cubierto sin cargo al cliente. Se descontará el stock utilizado y se emitirá el comprobante térmico de garantía.</p>';
+		print '<form method="post" action="'.$_SERVER['PHP_SELF'].'?id='.((int) $object->id).'">';
+		print '<input type="hidden" name="token" value="'.newToken().'">';
+		print '<input type="hidden" name="action" value="close_warranty_zero">';
+		print '<div class="right" style="margin-top:10px;">';
+		print '<button type="submit" class="butAction" style="background:#0284c7; color:#fff;"><span class="fa fa-check-circle paddingrightonly"></span>'.$langs->trans('RppBtnCloseWarrantyZero').'</button>';
+		print '</div>';
+		print '</form>';
 	} elseif ($permtowrite && !empty($object->lines)) {
 		print '<h3><span class="fa fa-file-invoice-dollar paddingrightonly"></span>'.$langs->trans('RppBtnFinalizeAndBill').'</h3>';
 		print '<form method="post" action="'.$_SERVER['PHP_SELF'].'?id='.((int) $object->id).'">';
@@ -680,6 +896,17 @@ if ($action == 'create') {
 		print '<input type="hidden" name="final_account_id" id="rpp_fin_accid" value="'.((int) $defaultAccId).'">';
 		print '</td></tr>';
 		print '<tr><td>'.$langs->trans('RppPaymentRef').'</td><td><input type="text" name="final_num_payment" class="flat maxwidth150"></td></tr>';
+		if (!$isWarrantyOrder) {
+			$defWarDays = ($object->warranty_days !== null ? (int) $object->warranty_days : getDolGlobalInt('REPAIRPLUS_DEFAULT_WARRANTY_DAYS', 30));
+			print '<tr><td>'.$langs->trans('RppWarrantyDays').'</td><td><input type="number" min="0" step="1" name="warranty_days" class="flat maxwidth75" value="'.$defWarDays.'"></td></tr>';
+			if (!empty($viewProfile['has_km_warranty'])) {
+				$defWarKm = ($object->warranty_km !== null ? (int) $object->warranty_km : getDolGlobalInt('REPAIRPLUS_DEFAULT_WARRANTY_KM', 2000));
+				print '<tr><td>'.$langs->trans('RppAutoOdometer').' / '.$langs->trans('RppWarrantyKm').'</td><td>';
+				print '<input type="number" min="0" step="1" name="delivery_odometer_km" class="flat maxwidth100" placeholder="Km actual" value="'.dol_escape_htmltag($object->getExtraFieldValue('odometer_km')).'"> + ';
+				print '<input type="number" min="0" step="100" name="warranty_km" class="flat maxwidth100" placeholder="Km garantía" value="'.$defWarKm.'"> km';
+				print '</td></tr>';
+			}
+		}
 		print '</table>';
 		print '<div class="right" style="margin-top:10px;">';
 		print '<button type="submit" class="butAction" style="background:#198754; color:#fff;"><span class="fa fa-check-double paddingrightonly"></span>'.$langs->trans('RppBtnFinalizeAndBill').'</button>';
@@ -687,15 +914,100 @@ if ($action == 'create') {
 		print '</form>';
 	} else {
 		print '<h3><span class="fa fa-info-circle paddingrightonly"></span>'.$langs->trans('RppBtnFinalizeAndBill').'</h3>';
-		print '<p class="opacitymedium">Anexe al menos un repuesto o línea de mano de obra para habilitar la facturación y cobro final.</p>';
+		print '<p class="opacitymedium">Anexe al menos un repuesto o línea de mano de obra para habilitar el cierre de la orden.</p>';
 	}
 	print '</div>';
 	print '</div>';
+
+	// ============================================================
+	// 6. WARRANTY & POST-DELIVERY PANEL (ON DELIVERED ORDERS)
+	// ============================================================
+	$childWarranties = $object->fetchChildWarrantyOrders();
+	if ($object->status == RepairOrder::STATUS_DELIVERED || !empty($childWarranties)) {
+		$cov = $object->evaluateWarrantyCoverage();
+		print '<div class="rpp-card" style="margin-bottom:16px; border-color:#93c5fd;">';
+		print '<h3><span class="fa fa-shield-alt paddingrightonly"></span>'.$langs->trans('RppWarrantySection').' ';
+		if (!$cov['has_warranty']) {
+			print '<span class="badge badge-status0">'.$langs->trans('RppWarrantyStatusNone').'</span>';
+		} elseif ($cov['valid']) {
+			print '<span class="badge badge-status4">'.$langs->trans('RppWarrantyStatusValid').'</span>';
+		} else {
+			print '<span class="badge badge-status8">'.$langs->trans('RppWarrantyStatusExpired').'</span>';
+		}
+		print '</h3>';
+
+		if ($cov['has_warranty']) {
+			print '<p class="small">';
+			if ($cov['date_end'] > 0) {
+				print '<b>'.$langs->trans('RppWarrantyValidUntil').':</b> '.repairplus_print_date($cov['date_end'], '%d/%m/%Y').' ('.((int) $cov['days_left']).' d) &nbsp; ';
+			}
+			if ($cov['km_end'] > 0) {
+				print '<b>'.$langs->trans('RppWarrantyKm').':</b> '.((int) $cov['km_end']).' km';
+			}
+			print '</p>';
+		}
+
+		if (!empty($childWarranties)) {
+			print '<p><b>'.$langs->trans('RppChildWarrantyOrders').':</b></p>';
+			print '<table class="noborder centpercent" style="margin-bottom:12px;">';
+			print '<tr class="liste_titre"><th>Ref</th><th>Tipo</th><th>'.$langs->trans('RppIssueDescription').'</th><th>'.$langs->trans('RppCostBearer').'</th><th class="right">'.$langs->trans('RppTotalOrder').'</th><th class="center">'.$langs->trans('Status').'</th></tr>';
+			foreach ($childWarranties as $ch) {
+				print '<tr class="oddeven">';
+				print '<td><a href="'.$_SERVER['PHP_SELF'].'?id='.((int) $ch->id).'"><b>'.dol_escape_htmltag($ch->ref).'</b></a></td>';
+				print '<td>'.((int) $ch->order_kind === RepairOrder::KIND_WARRANTY ? '<span class="badge badge-status4">'.$langs->trans('RppOrderKindWarranty').'</span>' : '<span class="badge badge-status1">'.$langs->trans('RppOrderKindPostDelivery').'</span>').'</td>';
+				print '<td>'.dol_escape_htmltag($ch->issue_description).'</td>';
+				print '<td>'.repairplus_render_bearer_badge($ch->default_cost_bearer, $langs).'</td>';
+				print '<td class="right">'.repairplus_ticket_amount($ch->total_ttc, $conf->currency).'</td>';
+				print '<td class="center">'.$ch->getLibStatut(5).'</td>';
+				print '</tr>';
+			}
+			print '</table>';
+		}
+
+		if ($permtowrite && $object->status == RepairOrder::STATUS_DELIVERED) {
+			$allowExpired = (bool) getDolGlobalInt('REPAIRPLUS_ALLOW_EXPIRED_WARRANTY', 1);
+			$preBearer = ($cov['valid'] ? RepairOrder::BEARER_WORKSHOP : RepairOrder::BEARER_CUSTOMER);
+			print '<form method="post" action="'.$_SERVER['PHP_SELF'].'?id='.((int) $object->id).'" style="background:#f8fafc; padding:12px; border:1px solid #cbd5e1; border-radius:6px;">';
+			print '<input type="hidden" name="token" value="'.newToken().'">';
+			print '<input type="hidden" name="action" value="create_warranty">';
+			print '<div style="display:flex; flex-wrap:wrap; gap:10px; align-items:flex-end;">';
+			if (!empty($viewProfile['has_km_warranty'])) {
+				print '<div><label class="small"><b>'.$langs->trans('RppAutoOdometer').'</b></label><br>';
+				print '<input type="number" min="0" step="1" name="current_km" id="rpp_war_current_km" data-km-end="'.((int) $cov['km_end']).'" data-date-ok="'.($cov['valid'] || $cov['reason'] === 'expired_km' ? '1' : '0').'" data-allow-expired="'.($allowExpired ? '1' : '0').'" class="flat maxwidth100" value="'.dol_escape_htmltag($object->getExtraFieldValue('odometer_km')).'"></div>';
+			}
+			print '<div style="flex:1; min-width:240px;"><label class="small"><b>'.$langs->trans('RppIssueDescription').' *</b></label><br>';
+			print '<input type="text" name="warranty_issue" class="flat centpercent" required placeholder="Motivo del reingreso por garantía o pos-entrega..."></div>';
+			print '<div><label class="small"><b>'.$langs->trans('RppCostBearer').'</b></label><br>';
+			print '<select name="default_cost_bearer" id="rpp_war_bearer" class="flat maxwidth150">';
+			foreach ($costBearers as $bCode => $bLabel) {
+				if (!$cov['valid'] && !$allowExpired && $bCode !== RepairOrder::BEARER_CUSTOMER) {
+					continue;
+				}
+				print '<option value="'.dol_escape_htmltag($bCode).'"'.($preBearer === $bCode ? ' selected' : '').'>'.dol_escape_htmltag($bLabel).'</option>';
+			}
+			print '</select></div>';
+			if (!empty($internalUsers)) {
+				print '<div><label class="small"><b>'.$langs->trans('RppAssignedTech').'</b></label><br>';
+				print '<select name="fk_user_tech" class="flat maxwidth150"><option value="0">--</option>';
+				foreach ($internalUsers as $uId => $uName) {
+					print '<option value="'.((int) $uId).'"'.((int) $object->fk_user_tech === (int) $uId ? ' selected' : '').'>'.dol_escape_htmltag($uName).'</option>';
+				}
+				print '</select></div>';
+			}
+			print '<div><button type="submit" class="butAction" style="margin:0; background:#0284c7; color:#fff;"><span class="fa fa-shield-alt paddingrightonly"></span>'.$langs->trans('RppBtnOpenWarranty').'</button></div>';
+			print '</div>';
+			print '</form>';
+		}
+		print '</div>';
+	}
 
 	print dol_get_fiche_end();
 
 	if (GETPOSTINT('autoprint_invoice') && $object->fk_facture_final > 0) {
 		$autoUrl = $ticketUrl.'?id='.((int) $object->id).'&type=invoice&autoprint=1';
+		print '<script>window.open("'.dol_escape_js($autoUrl).'", "_blank", "width=460,height=720");</script>';
+	} elseif (GETPOSTINT('autoprint_warranty')) {
+		$autoUrl = $ticketUrl.'?id='.((int) $object->id).'&type=warranty&autoprint=1';
 		print '<script>window.open("'.dol_escape_js($autoUrl).'", "_blank", "width=460,height=720");</script>';
 	}
 }
@@ -791,6 +1103,28 @@ $(document).ready(function() {
 		var amtSource = $sel.data("amt-source");
 		if (amtSource) {
 			$(amtSource).on("input change", function() { syncPaymodeSelect($sel); });
+		}
+	});
+
+	$("#rpp_war_current_km").on("input change", function() {
+		var kmEnd = parseInt($(this).data("km-end") || "0", 10);
+		var dateOk = String($(this).data("date-ok")) === "1";
+		var allowExp = String($(this).data("allow-expired")) === "1";
+		var curKm = parseInt($(this).val() || "0", 10);
+		if (kmEnd > 0 && curKm > 0) {
+			var valid = (dateOk && curKm <= kmEnd);
+			var $b = $("#rpp_war_bearer");
+			if (!valid) {
+				$b.val("customer");
+				if (!allowExp) {
+					$b.find("option").each(function() {
+						if ($(this).val() !== "customer") $(this).prop("disabled", true);
+					});
+				}
+			} else {
+				$b.find("option").prop("disabled", false);
+				$b.val("workshop");
+			}
 		}
 	});
 });

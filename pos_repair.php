@@ -84,6 +84,7 @@ $langs->loadLangs(array('main', 'bills', 'companies', 'cashdesk', 'repairplus@re
 if (!$user->hasRight('takepos', 'run') && !$user->hasRight('repairplus', 'order', 'read')) {
 	accessforbidden();
 }
+$permtowrite = ($user->hasRight('takepos', 'run') || $user->hasRight('repairplus', 'order', 'write'));
 
 $terminal = (!empty($_SESSION['takeposterminal']) ? (string) $_SESSION['takeposterminal'] : '1');
 $id = GETPOSTINT('id');
@@ -104,17 +105,20 @@ if ($id > 0) {
 }
 
 // 1. Create new order from POS modal
-if ($action == 'add') {
+if ($action == 'add' && $permtowrite) {
+	$createProfileCfg = repairplus_get_profile_config('', $langs);
 	$selSocId = GETPOSTINT('fk_soc');
 	$custName = trim((string) GETPOST('customer_name', 'alphanohtml'));
 	$custIdProf = trim((string) GETPOST('customer_idprof', 'alphanohtml'));
 	$custPhone = trim((string) GETPOST('customer_phone', 'alphanohtml'));
 	$custAddress = trim((string) GETPOST('customer_address', 'alphanohtml'));
 
+	$object->business_profile = (string) $createProfileCfg['code'];
 	$object->device_type = trim((string) GETPOST('device_type', 'alphanohtml'));
 	$object->device_brand = trim((string) GETPOST('device_brand', 'alphanohtml'));
 	$object->device_model = trim((string) GETPOST('device_model', 'alphanohtml'));
 	$object->device_serial = trim((string) GETPOST('device_serial', 'alphanohtml'));
+	$object->setProfileDataArray(repairplus_collect_profile_post($createProfileCfg));
 	$object->issue_description = trim((string) GETPOST('issue_description', 'alphanohtml'));
 	$object->accessories = trim((string) GETPOST('accessories', 'alphanohtml'));
 	$dtStart = repairplus_getpost_datetime('date_start');
@@ -166,15 +170,17 @@ if ($action == 'add') {
 }
 
 // 2. Add spare part or labor line in POS modal
-if ($action == 'addline' && $object->id > 0 && $object->status != RepairOrder::STATUS_DELIVERED) {
+if ($action == 'addline' && $permtowrite && $object->id > 0 && $object->status != RepairOrder::STATUS_DELIVERED && empty($object->fk_facture_final)) {
 	$fk_product = GETPOSTINT('fk_product');
 	$line_type = GETPOSTINT('line_type');
 	$label = trim((string) GETPOST('label', 'alphanohtml'));
 	$qty = (float) price2num(GETPOST('qty', 'alpha'), 'MS');
 	$price_ttc = (float) price2num(GETPOST('price_ttc', 'alpha'), 'MU');
 	$tva_tx = (GETPOST('tva_tx', 'alpha') !== '' ? (float) price2num(GETPOST('tva_tx', 'alpha'), 'MU') : -1.0);
+	$cost_bearer = GETPOST('cost_bearer', 'aZ09');
+	$fk_user_tech = GETPOSTINT('fk_user_tech');
 
-	if ($object->addLine($user, $fk_product, $label, $qty, $price_ttc, $tva_tx, $line_type, $object->fk_warehouse) > 0) {
+	if ($object->addLine($user, $fk_product, $label, $qty, $price_ttc, $tva_tx, $line_type, $object->fk_warehouse, '', $cost_bearer, $fk_user_tech) > 0) {
 		$object->fetch($object->id);
 		$okmsg = $langs->trans('RecordSaved');
 	} else {
@@ -184,15 +190,55 @@ if ($action == 'addline' && $object->id > 0 && $object->status != RepairOrder::S
 }
 
 // 3. Delete line
-if ($action == 'deleteline' && $object->id > 0 && $object->status != RepairOrder::STATUS_DELIVERED) {
+if ($action == 'deleteline' && $permtowrite && $object->id > 0 && $object->status != RepairOrder::STATUS_DELIVERED && empty($object->fk_facture_final)) {
 	$lineid = GETPOSTINT('lineid');
 	$object->deleteLine($user, $lineid);
 	$object->fetch($object->id);
 	$tab = 'view';
 }
 
-// 4. Finalize & record payment directly + open 80/58mm Invoice Ticket
-if ($action == 'finalize_bill' && $object->id > 0) {
+// 3b. Open linked warranty / post-delivery order from TakePOS modal
+if ($action == 'create_warranty' && $permtowrite && $object->id > 0) {
+	$curKm = GETPOSTINT('current_km');
+	$wIssue = trim((string) GETPOST('warranty_issue', 'alphanohtml'));
+	$defBearer = GETPOST('default_cost_bearer', 'aZ09');
+	$techId = GETPOSTINT('fk_user_tech');
+
+	$newGarId = $object->createWarrantyOrder($user, $wIssue, $curKm, $defBearer, $techId);
+	if ($newGarId > 0) {
+		$id = (int) $newGarId;
+		$object = new RepairOrder($db);
+		$object->fetch($id);
+		$okmsg = $langs->trans('RppMsgWarrantyCreated', $object->ref);
+	} else {
+		$errmsg = $langs->trans($object->error ? $object->error : 'Error');
+	}
+	$tab = 'view';
+}
+
+// 3c. Close zero-charge warranty / post-delivery order directly from TakePOS modal
+if ($action == 'close_warranty_zero' && $permtowrite && $object->id > 0) {
+	if ($object->closeWarrantyWithoutInvoice($user) > 0) {
+		$object->fetch($object->id);
+		$okmsg = $langs->trans('RppMsgWarrantyClosedZero', $object->ref);
+		$autoTicketType = 'warranty';
+	} else {
+		$errmsg = $langs->trans($object->error ? $object->error : 'Error');
+	}
+	$tab = 'view';
+}
+
+// 4. Finalize & record payment directly + open 80/58mm Invoice / Warranty Ticket
+if ($action == 'finalize_bill' && $permtowrite && $object->id > 0) {
+	if (GETPOSTISSET('warranty_days')) {
+		$object->warranty_days = max(0, GETPOSTINT('warranty_days'));
+	}
+	if (GETPOSTISSET('warranty_km')) {
+		$object->warranty_km = max(0, GETPOSTINT('warranty_km'));
+	}
+	if (GETPOST('delivery_odometer_km', 'alpha') !== '') {
+		$object->odometer_km = max(0, GETPOSTINT('delivery_odometer_km'));
+	}
 	$payMode = GETPOST('final_paiement_code', 'aZ09');
 	$bankAccId = GETPOSTINT('final_account_id');
 	$payAmount = (GETPOST('final_pay_amount', 'alpha') !== '' ? (float) price2num(GETPOST('final_pay_amount', 'alpha'), 'MT') : -1.0);
@@ -200,19 +246,29 @@ if ($action == 'finalize_bill' && $object->id > 0) {
 	$usePosplusPopup = GETPOSTINT('use_posplus_popup');
 
 	if ($usePosplusPopup) {
-		// Create draft final invoice (with spare parts & advance deduction) and hand it to POSPlus multimoneda popup
+		// Create draft final invoice (with customer-payable spare parts & advance deduction) and hand it to POSPlus multimoneda popup
 		$finalFacId = $object->createFinalInvoice($user, $payMode, $bankAccId, 0, '', $terminal, false);
 		if ($finalFacId > 0) {
 			$openPosInvoiceId = (int) $finalFacId;
+		} elseif ($finalFacId === 0) {
+			$object->fetch($object->id);
+			$okmsg = $langs->trans('RppMsgWarrantyClosedZero', $object->ref);
+			$autoTicketType = 'warranty';
 		} else {
 			$errmsg = $langs->trans($object->error ? $object->error : 'Error');
 		}
 	} else {
 		$finalFacId = $object->createFinalInvoice($user, $payMode, $bankAccId, $payAmount, $payRef, $terminal, true);
 		if ($finalFacId > 0) {
+			$fInv = new Facture($db);
+			$fInv->fetch($finalFacId);
 			$object->fetch($object->id);
-			$okmsg = $langs->trans('RppMsgFinalInvoiceCreated', (string) $finalFacId);
-			$autoTicketType = 'invoice';
+			$okmsg = $langs->trans('RppMsgFinalInvoiceCreated', ($fInv->ref ? $fInv->ref : (string) $finalFacId));
+			$autoTicketType = ((int) $object->order_kind !== RepairOrder::KIND_STANDARD ? 'warranty' : 'invoice');
+		} elseif ($finalFacId === 0) {
+			$object->fetch($object->id);
+			$okmsg = $langs->trans('RppMsgWarrantyClosedZero', $object->ref);
+			$autoTicketType = 'warranty';
 		} else {
 			$errmsg = $langs->trans($object->error ? $object->error : 'Error');
 		}
@@ -230,6 +286,9 @@ if ($defaultWhId <= 0 && !empty($warehouses)) {
 	reset($warehouses);
 	$defaultWhId = (int) key($warehouses);
 }
+
+$costBearers = repairplus_get_cost_bearers($langs);
+$internalUsers = repairplus_get_internal_users($db);
 
 $ajaxUrl = dol_buildpath('/repairplus/ajax_repair.php', 1);
 $ticketUrl = dol_buildpath('/repairplus/ticket.php', 1);
@@ -336,7 +395,7 @@ if ($tab == 'new') {
 	$estStr = repairplus_print_date(dol_now() + 86400 * 2, '%Y-%m-%d');
 
 	print '<form method="post" action="'.$_SERVER['PHP_SELF'].'">';
-	print '<input type="hidden" name="token" value="'.newToken().'">';
+	print '<input type="hidden" name="token" value="'.currentToken().'">';
 	print '<input type="hidden" name="action" value="add">';
 
 	print '<div class="pos-grid">';
@@ -371,18 +430,38 @@ if ($tab == 'new') {
 	print '<div><label><b>'.$langs->trans('RppCustomerAddress').'</b></label><input type="text" name="customer_address" id="pos_cust_address"></div>';
 	print '</div>';
 
-	// Device block
+	// Device / Vehicle block (Profile-aware)
+	$posNewProfile = repairplus_get_profile_config('', $langs);
 	print '<div class="pos-card">';
-	print '<h3>💻 '.$langs->trans('RppDeviceSection').'</h3>';
+	print '<h3>🔧 '.dol_escape_htmltag($posNewProfile['section_title']).' <small style="font-weight:normal; color:#64748b;">('.dol_escape_htmltag($posNewProfile['label']).')</small></h3>';
 	print '<div class="pos-grid" style="margin-bottom:8px;">';
-	print '<div><label><b>'.$langs->trans('RppDeviceType').' *</b></label><input type="text" name="device_type" required placeholder="Laptop, Celular, TV..."></div>';
-	print '<div><label><b>'.$langs->trans('RppDeviceSerial').'</b></label><input type="text" name="device_serial" placeholder="Serial / IMEI"></div>';
+	print '<div><label><b>'.dol_escape_htmltag($posNewProfile['fields']['device_type']['label']).' *</b></label><input type="text" name="device_type" required placeholder="'.dol_escape_htmltag($posNewProfile['fields']['device_type']['placeholder']).'"></div>';
+	print '<div><label><b>'.dol_escape_htmltag($posNewProfile['fields']['device_serial']['label']).'</b></label><input type="text" name="device_serial" placeholder="'.dol_escape_htmltag($posNewProfile['fields']['device_serial']['placeholder']).'"></div>';
 	print '</div>';
 	print '<div class="pos-grid" style="margin-bottom:8px;">';
-	print '<div><label><b>'.$langs->trans('RppDeviceBrand').'</b></label><input type="text" name="device_brand"></div>';
-	print '<div><label><b>'.$langs->trans('RppDeviceModel').'</b></label><input type="text" name="device_model"></div>';
+	print '<div><label><b>'.dol_escape_htmltag($posNewProfile['fields']['device_brand']['label']).'</b></label><input type="text" name="device_brand" placeholder="'.dol_escape_htmltag($posNewProfile['fields']['device_brand']['placeholder']).'"></div>';
+	print '<div><label><b>'.dol_escape_htmltag($posNewProfile['fields']['device_model']['label']).'</b></label><input type="text" name="device_model" placeholder="'.dol_escape_htmltag($posNewProfile['fields']['device_model']['placeholder']).'"></div>';
 	print '</div>';
-	print '<div style="margin-bottom:8px;"><label><b>'.$langs->trans('RppAccessories').'</b></label><input type="text" name="accessories" placeholder="Cargador, bolso, cables..."></div>';
+	if (!empty($posNewProfile['extra_fields'])) {
+		print '<div class="pos-grid" style="margin-bottom:8px;">';
+		foreach ($posNewProfile['extra_fields'] as $efKey => $efDef) {
+			print '<div><label><b>'.dol_escape_htmltag($efDef['label']).'</b></label>';
+			if ($efDef['type'] === 'select' && !empty($efDef['options'])) {
+				print '<select name="'.dol_escape_htmltag($efKey).'">';
+				foreach ($efDef['options'] as $optK => $optL) {
+					print '<option value="'.dol_escape_htmltag((string) $optK).'">'.dol_escape_htmltag((string) $optL).'</option>';
+				}
+				print '</select>';
+			} elseif ($efDef['type'] === 'number') {
+				print '<input type="number" min="0" step="1" name="'.dol_escape_htmltag($efKey).'" placeholder="'.dol_escape_htmltag(isset($efDef['placeholder']) ? $efDef['placeholder'] : '').'">';
+			} else {
+				print '<input type="text" name="'.dol_escape_htmltag($efKey).'" placeholder="'.dol_escape_htmltag(isset($efDef['placeholder']) ? $efDef['placeholder'] : '').'">';
+			}
+			print '</div>';
+		}
+		print '</div>';
+	}
+	print '<div style="margin-bottom:8px;"><label><b>'.dol_escape_htmltag($posNewProfile['fields']['accessories']['label']).'</b></label><input type="text" name="accessories" placeholder="'.dol_escape_htmltag($posNewProfile['fields']['accessories']['placeholder']).'"></div>';
 	print '<div><label><b>'.$langs->trans('RppIssueDescription').' *</b></label><textarea name="issue_description" rows="2" required placeholder="Falla reportada..."></textarea></div>';
 	print '</div>';
 
@@ -423,17 +502,49 @@ if ($tab == 'new') {
 	// ============================================================
 	// POS MODAL: VIEW ORDER, ATTACH SPARE PARTS, PRINT TICKETS & BILL
 	// ============================================================
+	$isWarrantyOrder = ((int) $object->order_kind !== RepairOrder::KIND_STANDARD);
+	$posViewProfile = repairplus_get_profile_config($object->business_profile, $langs);
+	$parentOrder = null;
+	if ((int) $object->fk_parent_order > 0) {
+		$tmpP = new RepairOrder($db);
+		if ($tmpP->fetch((int) $object->fk_parent_order) > 0) {
+			$parentOrder = $tmpP;
+		}
+	}
+
 	print '<div class="pos-card" style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px;">';
 	print '<div>';
-	print '<b style="font-size:16px;">'.dol_escape_htmltag($object->ref).'</b> — '.dol_escape_htmltag($object->customer_name);
+	print '<b style="font-size:16px;">'.dol_escape_htmltag($object->ref).'</b> ';
+	if ((int) $object->order_kind === RepairOrder::KIND_WARRANTY) {
+		print '<span style="background:#dbeafe; color:#1e40af; padding:2px 8px; border-radius:999px; font-size:11.5px; font-weight:700;">'.$langs->trans('RppOrderKindWarranty').'</span> ';
+	} elseif ((int) $object->order_kind === RepairOrder::KIND_POST_DELIVERY) {
+		print '<span style="background:#fef3c7; color:#92400e; padding:2px 8px; border-radius:999px; font-size:11.5px; font-weight:700;">'.$langs->trans('RppOrderKindPostDelivery').'</span> ';
+	}
+	if ($parentOrder) {
+		print '<small>('.$langs->trans('RppParentOrder').': <a href="'.$_SERVER['PHP_SELF'].'?id='.((int) $parentOrder->id).'&tab=view"><b>'.dol_escape_htmltag($parentOrder->ref).'</b></a>)</small> ';
+	}
+	print '— '.dol_escape_htmltag($object->customer_name);
 	if ($object->customer_idprof) {
 		print ' ('.dol_escape_htmltag($object->customer_idprof).')';
 	}
-	print '<br><span style="color:#475569;">'.dol_escape_htmltag($object->getDeviceSummary()).' | '.dol_escape_htmltag($object->issue_description).'</span>';
+	$extraMeta = array();
+	if (!empty($posViewProfile['extra_fields'])) {
+		foreach ($posViewProfile['extra_fields'] as $efKey => $efDef) {
+			$v = $object->getExtraFieldValue($efKey);
+			if ($v !== '') {
+				$extraMeta[] = $efDef['label'].': '.($efKey === 'odometer_km' ? ((int) $v).' km' : $v);
+			}
+		}
+	}
+	print '<br><span style="color:#475569;">'.dol_escape_htmltag($object->getDeviceSummary()).(!empty($extraMeta) ? ' | '.dol_escape_htmltag(implode(' | ', $extraMeta)) : '').' | '.dol_escape_htmltag($object->issue_description).'</span>';
 	print '</div>';
 	print '<div style="display:flex; flex-wrap:wrap; gap:6px;">';
 	print '<a class="pos-btn primary" target="_blank" href="'.dol_escape_htmltag($ticketUrl.'?id='.((int) $object->id).'&type=service&width=80mm').'">🖨 Ticket Servicio (80mm)</a>';
 	print '<a class="pos-btn primary" target="_blank" href="'.dol_escape_htmltag($ticketUrl.'?id='.((int) $object->id).'&type=service&width=58mm').'">🖨 Ticket Servicio (58mm)</a>';
+	if ($isWarrantyOrder) {
+		print '<a class="pos-btn warn" target="_blank" href="'.dol_escape_htmltag($ticketUrl.'?id='.((int) $object->id).'&type=warranty&width=80mm').'">🛡 Ticket Garantía (80mm)</a>';
+		print '<a class="pos-btn warn" target="_blank" href="'.dol_escape_htmltag($ticketUrl.'?id='.((int) $object->id).'&type=warranty&width=58mm').'">🛡 Ticket Garantía (58mm)</a>';
+	}
 	if ($object->fk_facture_final > 0) {
 		print '<a class="pos-btn success" target="_blank" href="'.dol_escape_htmltag($ticketUrl.'?id='.((int) $object->id).'&type=invoice&width=80mm').'">🧾 Ticket Factura (80mm)</a>';
 		print '<a class="pos-btn success" target="_blank" href="'.dol_escape_htmltag($ticketUrl.'?id='.((int) $object->id).'&type=invoice&width=58mm').'">🧾 Ticket Factura (58mm)</a>';
@@ -444,63 +555,118 @@ if ($tab == 'new') {
 	// Attach spare parts from stock & labor
 	print '<div class="pos-card">';
 	print '<h3>📦 '.$langs->trans('RppLinesSection').'</h3>';
-	if ($object->status != RepairOrder::STATUS_DELIVERED) {
+	if ($permtowrite && $object->status != RepairOrder::STATUS_DELIVERED && empty($object->fk_facture_final)) {
 		print '<form method="post" action="'.$_SERVER['PHP_SELF'].'?id='.((int) $object->id).'&tab=view" style="display:flex; flex-wrap:wrap; gap:8px; align-items:flex-end; margin-bottom:10px; background:#f8fafc; padding:8px; border-radius:6px;">';
-		print '<input type="hidden" name="token" value="'.newToken().'">';
+		print '<input type="hidden" name="token" value="'.currentToken().'">';
 		print '<input type="hidden" name="action" value="addline">';
 		print '<input type="hidden" name="fk_product" id="pos_line_fk_product" value="0">';
 
-		print '<div style="width:130px;"><label><b>Tipo</b></label><select name="line_type" id="pos_line_type"><option value="0">Repuesto</option><option value="1">Servicio</option></select></div>';
-		print '<div style="flex:1; min-width:190px; position:relative;"><label><b>Buscar en Stock</b></label><input type="text" id="pos_prod_search" placeholder="Código o nombre..." autocomplete="off"><div id="pos_prod_ac" class="ac-list"></div></div>';
-		print '<div style="flex:1; min-width:180px;"><label><b>'.$langs->trans('RppLabel').'</b></label><input type="text" name="label" id="pos_line_label" required></div>';
-		print '<div style="width:75px;"><label><b>'.$langs->trans('RppQty').'</b></label><input type="number" step="0.01" min="0.01" name="qty" value="1"></div>';
-		print '<div style="width:100px;"><label><b>'.$langs->trans('RppUnitPriceTTC').'</b></label><input type="number" step="0.01" min="0" name="price_ttc" id="pos_line_price" value="0.00" required></div>';
-		print '<div style="width:70px;"><label><b>IVA %</b></label><input type="number" step="0.01" min="0" name="tva_tx" id="pos_line_tva" value="16"></div>';
+		print '<div style="width:120px;"><label><b>Tipo</b></label><select name="line_type" id="pos_line_type"><option value="0">Repuesto</option><option value="1">Servicio</option></select></div>';
+		print '<div style="flex:1; min-width:170px; position:relative;"><label><b>Buscar en Stock</b></label><input type="text" id="pos_prod_search" placeholder="Código o nombre..." autocomplete="off"><div id="pos_prod_ac" class="ac-list"></div></div>';
+		print '<div style="flex:1; min-width:170px;"><label><b>'.$langs->trans('RppLabel').'</b></label><input type="text" name="label" id="pos_line_label" required></div>';
+		print '<div style="width:70px;"><label><b>'.$langs->trans('RppQty').'</b></label><input type="number" step="0.01" min="0.01" name="qty" value="1"></div>';
+		print '<div style="width:95px;"><label><b>'.$langs->trans('RppUnitPriceTTC').'</b></label><input type="number" step="0.01" min="0" name="price_ttc" id="pos_line_price" value="0.00" required></div>';
+		print '<div style="width:65px;"><label><b>IVA %</b></label><input type="number" step="0.01" min="0" name="tva_tx" id="pos_line_tva" value="16"></div>';
+		if ($isWarrantyOrder) {
+			$isExpiredStrict = (((int) $object->order_kind === RepairOrder::KIND_POST_DELIVERY || ($object->warranty_valid !== null && (int) $object->warranty_valid === 0)) && !getDolGlobalInt('REPAIRPLUS_ALLOW_EXPIRED_WARRANTY', 1));
+			print '<div style="width:140px;"><label><b>'.$langs->trans('RppCostBearer').'</b></label><select name="cost_bearer">';
+			foreach ($costBearers as $bCode => $bLabel) {
+				if ($isExpiredStrict && $bCode !== RepairOrder::BEARER_CUSTOMER) {
+					continue;
+				}
+				print '<option value="'.dol_escape_htmltag($bCode).'"'.($object->default_cost_bearer === $bCode ? ' selected' : '').'>'.dol_escape_htmltag($bLabel).'</option>';
+			}
+			print '</select></div>';
+			if (!empty($internalUsers)) {
+				print '<div style="width:140px;"><label><b>'.$langs->trans('RppAssignedTech').'</b></label><select name="fk_user_tech"><option value="0">--</option>';
+				foreach ($internalUsers as $uId => $uName) {
+					print '<option value="'.((int) $uId).'"'.((int) $object->fk_user_tech === (int) $uId ? ' selected' : '').'>'.dol_escape_htmltag($uName).'</option>';
+				}
+				print '</select></div>';
+			}
+		}
 		print '<div><button type="submit" class="pos-btn primary">➕ Anexar</button></div>';
 		print '</form>';
 	}
 
 	print '<table class="pos-tbl">';
-	print '<tr><th>Tipo</th><th>'.$langs->trans('RppLabel').'</th><th>'.$langs->trans('RppQty').'</th><th>'.$langs->trans('RppUnitPriceTTC').'</th><th>'.$langs->trans('RppTotalTTC').'</th><th></th></tr>';
+	print '<tr><th>Tipo</th><th>'.$langs->trans('RppLabel').'</th>'.($isWarrantyOrder ? '<th>'.$langs->trans('RppCostBearer').'</th>' : '').'<th>'.$langs->trans('RppQty').'</th><th>'.$langs->trans('RppUnitPriceTTC').'</th><th>'.$langs->trans('RppTotalTTC').'</th><th></th></tr>';
 	if (!empty($object->lines)) {
 		foreach ($object->lines as $line) {
 			print '<tr>';
 			print '<td>'.($line->line_type == RepairOrder::LINE_TYPE_SERVICE ? 'Servicio' : 'Repuesto').'</td>';
 			print '<td><b>'.dol_escape_htmltag($line->label).'</b></td>';
+			if ($isWarrantyOrder) {
+				print '<td>'.repairplus_render_bearer_badge($line->cost_bearer, $langs, $line->tech_fullname).'</td>';
+			}
 			print '<td>'.price2num($line->qty, 'MS').'</td>';
 			print '<td>'.repairplus_ticket_amount($line->price_ttc, $conf->currency).'</td>';
 			print '<td><b>'.repairplus_ticket_amount($line->total_ttc, $conf->currency).'</b></td>';
 			print '<td>';
-			if ($object->status != RepairOrder::STATUS_DELIVERED) {
-				print '<a href="'.$_SERVER['PHP_SELF'].'?id='.((int) $object->id).'&tab=view&action=deleteline&lineid='.((int) $line->id).'&token='.newToken().'" style="color:#dc2626; text-decoration:none;">✖</a>';
+			if ($permtowrite && $object->status != RepairOrder::STATUS_DELIVERED && empty($object->fk_facture_final)) {
+				print '<a href="'.$_SERVER['PHP_SELF'].'?id='.((int) $object->id).'&tab=view&action=deleteline&lineid='.((int) $line->id).'&token='.currentToken().'" style="color:#dc2626; text-decoration:none;">✖</a>';
 			}
 			print '</td></tr>';
 		}
 	} else {
-		print '<tr><td colspan="6" style="text-align:center; color:#64748b;">'.$langs->trans('RppNoLinesYet').'</td></tr>';
+		print '<tr><td colspan="'.($isWarrantyOrder ? 7 : 6).'" style="text-align:center; color:#64748b;">'.$langs->trans('RppNoLinesYet').'</td></tr>';
 	}
 	print '</table>';
 	print '</div>';
 
-	// Summary & Final Payment
+	// Summary & Final Payment / Zero-Charge Warranty Close
 	$remain = $object->getRemainingToPay();
+	$payableTotals = $object->getCustomerPayableTotals();
+	$assumedTotalTtc = max(0.0, (float) $object->total_ttc - (float) $payableTotals['ttc']);
+
 	print '<div class="pos-grid">';
 	print '<div class="pos-card">';
 	print '<h3>💰 Resumen de Cuenta</h3>';
 	print '<p><b>'.$langs->trans('RppTotalOrder').':</b> '.repairplus_ticket_amount($object->total_ttc, $conf->currency).'</p>';
-	print '<p style="color:#0284c7;"><b>'.$langs->trans('RppLessAdvance').':</b> -'.repairplus_ticket_amount($object->advance_amount, $conf->currency).'</p>';
-	print '<p style="font-size:16px; color:#15803d;"><b>'.$langs->trans('RppRemainingToPay').': '.repairplus_ticket_amount($remain, $conf->currency).'</b></p>';
+	if ($isWarrantyOrder) {
+		print '<p style="color:#1e40af;"><b>'.$langs->trans('RppAssumedAmount').':</b> -'.repairplus_ticket_amount($assumedTotalTtc, $conf->currency).'</p>';
+	}
+	if ((float) $object->advance_amount > 0.001 || !$isWarrantyOrder) {
+		print '<p style="color:#0284c7;"><b>'.$langs->trans('RppLessAdvance').':</b> -'.repairplus_ticket_amount($object->advance_amount, $conf->currency).'</p>';
+	}
+	print '<p style="font-size:16px; color:#15803d;"><b>'.($isWarrantyOrder ? $langs->trans('RppCustomerPayable') : $langs->trans('RppRemainingToPay')).': '.repairplus_ticket_amount($remain, $conf->currency).'</b></p>';
 	print '</div>';
 
 	print '<div class="pos-card">';
-	if ($object->fk_facture_final > 0) {
-		print '<h3>✅ Orden Facturada</h3>';
-		print '<p><a class="pos-btn success" target="_blank" href="'.dol_escape_htmltag($ticketUrl.'?id='.((int) $object->id).'&type=invoice&width=80mm').'">🧾 Imprimir Ticket Factura (80mm)</a> ';
-		print '<a class="pos-btn success" target="_blank" href="'.dol_escape_htmltag($ticketUrl.'?id='.((int) $object->id).'&type=invoice&width=58mm').'">🧾 Imprimir Ticket Factura (58mm)</a></p>';
-	} elseif (!empty($object->lines)) {
+	if ($object->status == RepairOrder::STATUS_DELIVERED) {
+		print '<h3>✅ '.($isWarrantyOrder && empty($object->fk_facture_final) ? $langs->trans('RppStatusDeliveredWarranty') : $langs->trans('RppStatusDelivered')).'</h3>';
+		if (!empty($object->date_warranty_end) || !empty($object->km_warranty_end)) {
+			$wp = array();
+			if (!empty($object->date_warranty_end)) {
+				$wp[] = repairplus_print_date($object->date_warranty_end, '%d/%m/%Y');
+			}
+			if (!empty($object->km_warranty_end)) {
+				$wp[] = ((int) $object->km_warranty_end).' km';
+			}
+			print '<p style="font-size:12.5px;"><b>'.$langs->trans('RppWarrantyValidUntil').':</b> '.dol_escape_htmltag(implode(' / ', $wp)).'</p>';
+		}
+		print '<p>';
+		if ($isWarrantyOrder) {
+			print '<a class="pos-btn warn" target="_blank" href="'.dol_escape_htmltag($ticketUrl.'?id='.((int) $object->id).'&type=warranty&width=80mm').'">🛡 Ticket Garantía (80mm)</a> ';
+			print '<a class="pos-btn warn" target="_blank" href="'.dol_escape_htmltag($ticketUrl.'?id='.((int) $object->id).'&type=warranty&width=58mm').'">🛡 Ticket Garantía (58mm)</a> ';
+		}
+		if ($object->fk_facture_final > 0) {
+			print '<a class="pos-btn success" target="_blank" href="'.dol_escape_htmltag($ticketUrl.'?id='.((int) $object->id).'&type=invoice&width=80mm').'">🧾 Ticket Factura (80mm)</a> ';
+			print '<a class="pos-btn success" target="_blank" href="'.dol_escape_htmltag($ticketUrl.'?id='.((int) $object->id).'&type=invoice&width=58mm').'">🧾 Ticket Factura (58mm)</a>';
+		}
+		print '</p>';
+	} elseif ($permtowrite && !empty($object->lines) && $isWarrantyOrder && (float) $payableTotals['ttc'] <= 0.0001) {
+		print '<h3>🛡 '.$langs->trans('RppBtnCloseWarrantyZero').'</h3>';
+		print '<p style="color:#475569; font-size:12.5px;">Sin cargo al cliente ($ 0,00). Se descontará el inventario de repuestos y se emitirá el ticket de garantía.</p>';
+		print '<form method="post" action="'.$_SERVER['PHP_SELF'].'?id='.((int) $object->id).'&tab=view">';
+		print '<input type="hidden" name="token" value="'.currentToken().'">';
+		print '<input type="hidden" name="action" value="close_warranty_zero">';
+		print '<button type="submit" class="pos-btn primary">✅ '.$langs->trans('RppBtnCloseWarrantyZero').'</button>';
+		print '</form>';
+	} elseif ($permtowrite && !empty($object->lines)) {
 		print '<h3>🧾 '.$langs->trans('RppBtnFinalizeAndBill').'</h3>';
 		print '<form method="post" action="'.$_SERVER['PHP_SELF'].'?id='.((int) $object->id).'&tab=view">';
-		print '<input type="hidden" name="token" value="'.newToken().'">';
+		print '<input type="hidden" name="token" value="'.currentToken().'">';
 		print '<input type="hidden" name="action" value="finalize_bill">';
 		print '<div class="pos-grid" style="margin-bottom:8px;">';
 		print '<div><label><b>Monto a Cobrar ('.$conf->currency.')</b> <span id="pos_fin_eq" style="color:#0284c7; font-size:12px;"></span></label><input type="number" step="0.01" min="0" name="final_pay_amount" id="pos_fin_amount" value="'.price2num($remain, 'MT').'"></div>';
@@ -514,6 +680,17 @@ if ($tab == 'new') {
 		print '<input type="hidden" name="final_account_id" id="pos_fin_accid" value="'.((int) $defaultAccId).'">';
 		print '</div>';
 		print '</div>';
+		if (!$isWarrantyOrder) {
+			$defWarDays = ($object->warranty_days !== null ? (int) $object->warranty_days : getDolGlobalInt('REPAIRPLUS_DEFAULT_WARRANTY_DAYS', 30));
+			print '<div class="pos-grid" style="margin-bottom:8px;">';
+			print '<div><label><b>'.$langs->trans('RppWarrantyDays').'</b></label><input type="number" min="0" step="1" name="warranty_days" value="'.$defWarDays.'"></div>';
+			if (!empty($posViewProfile['has_km_warranty'])) {
+				$defWarKm = ($object->warranty_km !== null ? (int) $object->warranty_km : getDolGlobalInt('REPAIRPLUS_DEFAULT_WARRANTY_KM', 2000));
+				print '<div><label><b>'.$langs->trans('RppAutoOdometer').'</b></label><input type="number" min="0" step="1" name="delivery_odometer_km" value="'.dol_escape_htmltag($object->getExtraFieldValue('odometer_km')).'"></div>';
+				print '<div><label><b>'.$langs->trans('RppWarrantyKm').'</b></label><input type="number" min="0" step="100" name="warranty_km" value="'.$defWarKm.'"></div>';
+			}
+			print '</div>';
+		}
 		print '<div style="margin-bottom:8px;"><label><b>'.$langs->trans('RppPaymentRef').'</b></label><input type="text" name="final_num_payment" placeholder="Ref / Confirmación..."></div>';
 		print '<div style="display:flex; gap:8px; flex-wrap:wrap;">';
 		print '<button type="submit" class="pos-btn success">✅ Emitir Factura, Cobrar e Imprimir</button>';
@@ -523,10 +700,64 @@ if ($tab == 'new') {
 		print '</div>';
 		print '</form>';
 	} else {
-		print '<p style="color:#64748b;">Anexe los repuestos o mano de obra utilizados para emitir el ticket factura final.</p>';
+		print '<p style="color:#64748b;">Anexe los repuestos o mano de obra utilizados para finalizar la orden.</p>';
 	}
 	print '</div>';
 	print '</div>';
+
+	// Warranty / Post-Delivery Panel on Delivered Orders in TakePOS
+	$childWarranties = $object->fetchChildWarrantyOrders();
+	if ($object->status == RepairOrder::STATUS_DELIVERED || !empty($childWarranties)) {
+		$cov = $object->evaluateWarrantyCoverage();
+		print '<div class="pos-card" style="border-color:#93c5fd;">';
+		print '<h3>🛡 '.$langs->trans('RppWarrantySection').' ';
+		if (!$cov['has_warranty']) {
+			print '<small style="color:#64748b;">['.$langs->trans('RppWarrantyStatusNone').']</small>';
+		} elseif ($cov['valid']) {
+			print '<small style="color:#15803d;">['.$langs->trans('RppWarrantyStatusValid').']</small>';
+		} else {
+			print '<small style="color:#dc2626;">['.$langs->trans('RppWarrantyStatusExpired').']</small>';
+		}
+		print '</h3>';
+
+		if (!empty($childWarranties)) {
+			print '<div style="margin-bottom:8px; font-size:12.5px;"><b>'.$langs->trans('RppChildWarrantyOrders').':</b> ';
+			foreach ($childWarranties as $ch) {
+				print '<a class="pos-btn" style="padding:2px 8px; margin-right:4px;" href="'.$_SERVER['PHP_SELF'].'?id='.((int) $ch->id).'&tab=view">'.dol_escape_htmltag($ch->ref).'</a>';
+			}
+			print '</div>';
+		}
+
+		if ($permtowrite && $object->status == RepairOrder::STATUS_DELIVERED) {
+			$allowExpired = (bool) getDolGlobalInt('REPAIRPLUS_ALLOW_EXPIRED_WARRANTY', 1);
+			$preBearer = ($cov['valid'] ? RepairOrder::BEARER_WORKSHOP : RepairOrder::BEARER_CUSTOMER);
+			print '<form method="post" action="'.$_SERVER['PHP_SELF'].'?id='.((int) $object->id).'&tab=view" style="display:flex; flex-wrap:wrap; gap:8px; align-items:flex-end;">';
+			print '<input type="hidden" name="token" value="'.currentToken().'">';
+			print '<input type="hidden" name="action" value="create_warranty">';
+			if (!empty($posViewProfile['has_km_warranty'])) {
+				print '<div style="width:120px;"><label><b>'.$langs->trans('RppAutoOdometer').'</b></label><input type="number" min="0" step="1" name="current_km" id="pos_war_current_km" data-km-end="'.((int) $cov['km_end']).'" data-date-ok="'.($cov['valid'] || $cov['reason'] === 'expired_km' ? '1' : '0').'" data-allow-expired="'.($allowExpired ? '1' : '0').'" value="'.dol_escape_htmltag($object->getExtraFieldValue('odometer_km')).'"></div>';
+			}
+			print '<div style="flex:1; min-width:200px;"><label><b>'.$langs->trans('RppIssueDescription').' *</b></label><input type="text" name="warranty_issue" required placeholder="Falla de garantía o servicio pos-entrega..."></div>';
+			print '<div style="width:150px;"><label><b>'.$langs->trans('RppCostBearer').'</b></label><select name="default_cost_bearer" id="pos_war_bearer">';
+			foreach ($costBearers as $bCode => $bLabel) {
+				if (!$cov['valid'] && !$allowExpired && $bCode !== RepairOrder::BEARER_CUSTOMER) {
+					continue;
+				}
+				print '<option value="'.dol_escape_htmltag($bCode).'"'.($preBearer === $bCode ? ' selected' : '').'>'.dol_escape_htmltag($bLabel).'</option>';
+			}
+			print '</select></div>';
+			if (!empty($internalUsers)) {
+				print '<div style="width:150px;"><label><b>'.$langs->trans('RppAssignedTech').'</b></label><select name="fk_user_tech"><option value="0">--</option>';
+				foreach ($internalUsers as $uId => $uName) {
+					print '<option value="'.((int) $uId).'"'.((int) $object->fk_user_tech === (int) $uId ? ' selected' : '').'>'.dol_escape_htmltag($uName).'</option>';
+				}
+				print '</select></div>';
+			}
+			print '<div><button type="submit" class="pos-btn primary">🛡 '.$langs->trans('RppBtnOpenWarranty').'</button></div>';
+			print '</form>';
+		}
+		print '</div>';
+	}
 
 	if ($autoTicketType !== '') {
 		$autoUrl = $ticketUrl.'?id='.((int) $object->id).'&type='.urlencode($autoTicketType);
@@ -536,7 +767,7 @@ if ($tab == 'new') {
 	// ============================================================
 	// POS MODAL: LIST ORDERS
 	// ============================================================
-	$sql = "SELECT rowid, ref, customer_name, customer_idprof, customer_phone, device_type, device_brand, device_model,";
+	$sql = "SELECT rowid, ref, order_kind, customer_name, customer_idprof, customer_phone, device_type, device_brand, device_model, vehicle_plate,";
 	$sql .= " date_start, date_end_planned, advance_amount, total_ttc, fk_facture_final, status";
 	$sql .= " FROM ".MAIN_DB_PREFIX."repairplus_order";
 	$sql .= " WHERE entity IN (".getEntity('repairplus_order').")";
@@ -549,10 +780,12 @@ if ($tab == 'new') {
 	if ($resql && $db->num_rows($resql) > 0) {
 		while ($obj = $db->fetch_object($resql)) {
 			$viewUrl = $_SERVER['PHP_SELF'].'?id='.((int) $obj->rowid).'&tab=view';
+			$isWarRow = ((int) $obj->order_kind !== RepairOrder::KIND_STANDARD);
+			$devTxt = trim($obj->device_type.' '.$obj->device_brand.' '.$obj->device_model.($obj->vehicle_plate ? ' ['.$obj->vehicle_plate.']' : ''));
 			print '<tr>';
-			print '<td><a href="'.dol_escape_htmltag($viewUrl).'"><b>'.dol_escape_htmltag($obj->ref).'</b></a></td>';
+			print '<td><a href="'.dol_escape_htmltag($viewUrl).'"><b>'.dol_escape_htmltag($obj->ref).'</b></a>'.($isWarRow ? ' <small style="background:#dbeafe; color:#1e40af; padding:1px 6px; border-radius:999px; font-weight:700;">GAR</small>' : '').'</td>';
 			print '<td>'.dol_escape_htmltag($obj->customer_name).($obj->customer_idprof ? ' <small>('.dol_escape_htmltag($obj->customer_idprof).')</small>' : '').'</td>';
-			print '<td>'.dol_escape_htmltag(trim($obj->device_type.' '.$obj->device_brand.' '.$obj->device_model)).'</td>';
+			print '<td>'.dol_escape_htmltag($devTxt).'</td>';
 			print '<td>'.repairplus_print_date($db->jdate($obj->date_start), '%d/%m/%Y').'</td>';
 			print '<td>'.repairplus_ticket_amount($obj->advance_amount, $conf->currency).'</td>';
 			print '<td><b>'.repairplus_ticket_amount($obj->total_ttc, $conf->currency).'</b></td>';
@@ -560,6 +793,9 @@ if ($tab == 'new') {
 			print '<td>';
 			print '<a class="pos-btn" style="padding:3px 8px;" href="'.dol_escape_htmltag($viewUrl).'">Abrir</a> ';
 			print '<a class="pos-btn" style="padding:3px 8px;" target="_blank" href="'.dol_escape_htmltag($ticketUrl.'?id='.((int) $obj->rowid).'&type=service').'">🖨</a>';
+			if ($isWarRow) {
+				print ' <a class="pos-btn warn" style="padding:3px 8px;" target="_blank" href="'.dol_escape_htmltag($ticketUrl.'?id='.((int) $obj->rowid).'&type=warranty').'">🛡</a>';
+			}
 			if ((int) $obj->fk_facture_final > 0) {
 				print ' <a class="pos-btn success" style="padding:3px 8px;" target="_blank" href="'.dol_escape_htmltag($ticketUrl.'?id='.((int) $obj->rowid).'&type=invoice').'">🧾</a>';
 			}
@@ -645,6 +881,28 @@ $(document).ready(function() {
 		var amtSource = $sel.data("amt-source");
 		if (amtSource) {
 			$(amtSource).on("input change", function() { syncPosPaymode($sel); });
+		}
+	});
+
+	$("#pos_war_current_km").on("input change", function() {
+		var kmEnd = parseInt($(this).data("km-end") || "0", 10);
+		var dateOk = String($(this).data("date-ok")) === "1";
+		var allowExp = String($(this).data("allow-expired")) === "1";
+		var curKm = parseInt($(this).val() || "0", 10);
+		if (kmEnd > 0 && curKm > 0) {
+			var valid = (dateOk && curKm <= kmEnd);
+			var $b = $("#pos_war_bearer");
+			if (!valid) {
+				$b.val("customer");
+				if (!allowExp) {
+					$b.find("option").each(function() {
+						if ($(this).val() !== "customer") $(this).prop("disabled", true);
+					});
+				}
+			} else {
+				$b.find("option").prop("disabled", false);
+				$b.val("workshop");
+			}
 		}
 	});
 });

@@ -17,3 +17,6 @@ ALTER TABLE llx_repairplus_order ADD UNIQUE INDEX uk_repairplus_order_ref (entit
 ALTER TABLE llx_repairplus_order ADD INDEX idx_repairplus_order_fk_soc (fk_soc);
 ALTER TABLE llx_repairplus_order ADD INDEX idx_repairplus_order_status (entity, status);
 ALTER TABLE llx_repairplus_order ADD INDEX idx_repairplus_order_dates (date_start, date_end_planned);
+ALTER TABLE llx_repairplus_order ADD INDEX idx_repairplus_order_parent (fk_parent_order);
+ALTER TABLE llx_repairplus_order ADD INDEX idx_repairplus_order_plate (vehicle_plate);
+ALTER TABLE llx_repairplus_order ADD INDEX idx_repairplus_order_kind (entity, order_kind);

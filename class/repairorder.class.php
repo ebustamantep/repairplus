@@ -71,10 +71,25 @@ class RepairOrder extends CommonObject
 	const LINE_TYPE_PART = 0;
 	const LINE_TYPE_SERVICE = 1;
 
+	const KIND_STANDARD = 0;
+	const KIND_WARRANTY = 1;
+	const KIND_POST_DELIVERY = 2;
+
+	const BEARER_CUSTOMER = 'customer';
+	const BEARER_WORKSHOP = 'workshop';
+	const BEARER_TECHNICIAN = 'technician';
+	const BEARER_SUPPLIER = 'supplier';
+
 	/** @var int */
 	public $entity;
 	/** @var string */
 	public $ref;
+	/** @var string */
+	public $business_profile = '';
+	/** @var int */
+	public $order_kind = self::KIND_STANDARD;
+	/** @var int */
+	public $fk_parent_order = 0;
 	/** @var int */
 	public $fk_soc;
 	/** @var string */
@@ -94,6 +109,12 @@ class RepairOrder extends CommonObject
 	/** @var string */
 	public $device_serial;
 	/** @var string */
+	public $vehicle_plate = '';
+	/** @var int|null */
+	public $odometer_km = null;
+	/** @var string */
+	public $profile_data = '';
+	/** @var string */
 	public $issue_description;
 	/** @var string */
 	public $accessories;
@@ -105,6 +126,20 @@ class RepairOrder extends CommonObject
 	public $date_end_planned;
 	/** @var int|string */
 	public $date_finish;
+	/** @var int|null */
+	public $warranty_days = null;
+	/** @var int|null */
+	public $warranty_km = null;
+	/** @var int|string */
+	public $date_warranty_end = 0;
+	/** @var int|null */
+	public $km_warranty_end = null;
+	/** @var int|null */
+	public $warranty_valid = null;
+	/** @var string */
+	public $default_cost_bearer = self::BEARER_CUSTOMER;
+	/** @var int */
+	public $fk_user_tech = 0;
 	/** @var float */
 	public $advance_amount = 0.0;
 	/** @var int */
@@ -149,18 +184,93 @@ class RepairOrder extends CommonObject
 	public function __construct($db)
 	{
 		$this->db = $db;
+		repairplus_ensure_schema($this->db);
 	}
 
 	/**
-	 * Generate next reference in format SRVYYMM-NNNN.
+	 * Decode profile_data JSON into an associative array.
 	 *
+	 * @return array<string,string>
+	 */
+	public function getProfileDataArray()
+	{
+		if (empty($this->profile_data)) {
+			return array();
+		}
+		$decoded = json_decode((string) $this->profile_data, true);
+		if (!is_array($decoded)) {
+			return array();
+		}
+		$out = array();
+		foreach ($decoded as $k => $v) {
+			if (is_scalar($v)) {
+				$out[(string) $k] = (string) $v;
+			}
+		}
+		return $out;
+	}
+
+	/**
+	 * Encode associative extra profile fields into profile_data JSON (syncing column-stored fields if passed).
+	 *
+	 * @param array<string,mixed> $data Key-value pairs
+	 * @return void
+	 */
+	public function setProfileDataArray($data)
+	{
+		$clean = array();
+		if (is_array($data)) {
+			foreach ($data as $k => $v) {
+				$k = (string) $k;
+				if ($k === 'vehicle_plate') {
+					$this->vehicle_plate = trim((string) $v);
+					continue;
+				}
+				if ($k === 'odometer_km') {
+					$valStr = trim((string) $v);
+					$this->odometer_km = ($valStr !== '' ? (int) $valStr : null);
+					continue;
+				}
+				if (is_scalar($v)) {
+					$trimmed = trim((string) $v);
+					if ($trimmed !== '') {
+						$clean[$k] = $trimmed;
+					}
+				}
+			}
+		}
+		$this->profile_data = (!empty($clean) ? json_encode($clean, JSON_UNESCAPED_UNICODE) : '');
+	}
+
+	/**
+	 * Return value of a profile extra field whether stored in a column or in profile_data JSON.
+	 *
+	 * @param string $key Extra field key
 	 * @return string
 	 */
-	public function getNextNumRef()
+	public function getExtraFieldValue($key)
 	{
-		global $conf;
+		if ($key === 'vehicle_plate') {
+			return (string) $this->vehicle_plate;
+		}
+		if ($key === 'odometer_km') {
+			return ($this->odometer_km !== null && $this->odometer_km !== '' ? (string) ((int) $this->odometer_km) : '');
+		}
+		$arr = $this->getProfileDataArray();
+		return (isset($arr[$key]) ? (string) $arr[$key] : '');
+	}
 
-		$prefix = 'SRV'.dol_print_date(dol_now(), '%y%m').'-';
+	/**
+	 * Generate next reference in format SRVYYMM-NNNN (standard) or GARYYMM-NNNN (warranty / post-delivery).
+	 *
+	 * @param int|null $kind Optional order kind (defaults to $this->order_kind)
+	 * @return string
+	 */
+	public function getNextNumRef($kind = null)
+	{
+		$effectiveKind = ($kind !== null ? (int) $kind : (int) $this->order_kind);
+		$code = ($effectiveKind === self::KIND_STANDARD ? 'SRV' : 'GAR');
+		$prefix = $code.dol_print_date(dol_now(), '%y%m').'-';
 		$sql = "SELECT MAX(CAST(SUBSTRING(ref, ".(strlen($prefix) + 1).") AS UNSIGNED)) as maxnum";
 		$sql .= " FROM ".MAIN_DB_PREFIX.$this->table_element;
 		$sql .= " WHERE entity IN (".getEntity($this->element).")";
@@ -326,8 +436,32 @@ class RepairOrder extends CommonObject
 			}
 		}
 
+		if (empty($this->business_profile)) {
+			$this->business_profile = getDolGlobalString('REPAIRPLUS_BUSINESS_TYPE', 'general');
+		}
+		$this->order_kind = (int) $this->order_kind;
+		$validBearers = array(self::BEARER_CUSTOMER, self::BEARER_WORKSHOP, self::BEARER_TECHNICIAN, self::BEARER_SUPPLIER);
+		if (empty($this->default_cost_bearer) || !in_array($this->default_cost_bearer, $validBearers, true)) {
+			$this->default_cost_bearer = ($this->order_kind === self::KIND_WARRANTY ? self::BEARER_WORKSHOP : self::BEARER_CUSTOMER);
+		}
+		if ($this->order_kind === self::KIND_STANDARD) {
+			if ($this->warranty_days === null) {
+				$this->warranty_days = getDolGlobalInt('REPAIRPLUS_DEFAULT_WARRANTY_DAYS', 30);
+			}
+			if ($this->warranty_km === null) {
+				$this->warranty_km = ($this->business_profile === 'auto' ? getDolGlobalInt('REPAIRPLUS_DEFAULT_WARRANTY_KM', 2000) : 0);
+			}
+		} else {
+			if ($this->warranty_days === null) {
+				$this->warranty_days = 0;
+			}
+			if ($this->warranty_km === null) {
+				$this->warranty_km = 0;
+			}
+		}
+
 		if (empty($this->ref)) {
-			$this->ref = $this->getNextNumRef();
+			$this->ref = $this->getNextNumRef($this->order_kind);
 		}
 		if (empty($this->date_start)) {
 			$this->date_start = dol_now();
@@ -338,15 +472,26 @@ class RepairOrder extends CommonObject
 
 		$now = dol_now();
 		$this->entity = (!empty($this->entity) ? (int) $this->entity : (int) $conf->entity);
+		$plateClean = trim((string) $this->vehicle_plate);
+		$hasOdometer = ($this->odometer_km !== null && $this->odometer_km !== '');
+		$hasKmEnd = ($this->km_warranty_end !== null && $this->km_warranty_end !== '' && (int) $this->km_warranty_end > 0);
+		$hasWarValid = ($this->warranty_valid !== null && $this->warranty_valid !== '');
 
 		$sql = "INSERT INTO ".MAIN_DB_PREFIX.$this->table_element." (";
-		$sql .= "entity, ref, fk_soc, customer_name, customer_idprof, customer_phone, customer_address,";
-		$sql .= " device_type, device_brand, device_model, device_serial, issue_description, accessories, technical_report,";
-		$sql .= " date_start, date_end_planned, date_finish, advance_amount, fk_facture_advance, fk_discount_advance, fk_facture_final,";
+		$sql .= "entity, ref, business_profile, order_kind, fk_parent_order,";
+		$sql .= " fk_soc, customer_name, customer_idprof, customer_phone, customer_address,";
+		$sql .= " device_type, device_brand, device_model, device_serial, vehicle_plate, odometer_km, profile_data,";
+		$sql .= " issue_description, accessories, technical_report,";
+		$sql .= " date_start, date_end_planned, date_finish,";
+		$sql .= " warranty_days, warranty_km, date_warranty_end, km_warranty_end, warranty_valid, default_cost_bearer, fk_user_tech,";
+		$sql .= " advance_amount, fk_facture_advance, fk_discount_advance, fk_facture_final,";
 		$sql .= " fk_warehouse, total_ht, total_tva, total_ttc, status, pos_source, note_public, note_private, datec, fk_user_creat";
 		$sql .= ") VALUES (";
 		$sql .= ((int) $this->entity).",";
 		$sql .= " '".$this->db->escape($this->ref)."',";
+		$sql .= " '".$this->db->escape((string) $this->business_profile)."',";
+		$sql .= " ".((int) $this->order_kind).",";
+		$sql .= " ".((int) $this->fk_parent_order > 0 ? (int) $this->fk_parent_order : "NULL").",";
 		$sql .= " ".((int) $this->fk_soc).",";
 		$sql .= " '".$this->db->escape((string) $this->customer_name)."',";
 		$sql .= " ".($this->customer_idprof !== '' && $this->customer_idprof !== null ? "'".$this->db->escape((string) $this->customer_idprof)."'" : "NULL").",";
@@ -356,12 +501,22 @@ class RepairOrder extends CommonObject
 		$sql .= " ".($this->device_brand !== '' && $this->device_brand !== null ? "'".$this->db->escape((string) $this->device_brand)."'" : "NULL").",";
 		$sql .= " ".($this->device_model !== '' && $this->device_model !== null ? "'".$this->db->escape((string) $this->device_model)."'" : "NULL").",";
 		$sql .= " ".($this->device_serial !== '' && $this->device_serial !== null ? "'".$this->db->escape((string) $this->device_serial)."'" : "NULL").",";
+		$sql .= " ".($plateClean !== '' ? "'".$this->db->escape($plateClean)."'" : "NULL").",";
+		$sql .= " ".($hasOdometer ? (int) $this->odometer_km : "NULL").",";
+		$sql .= " ".($this->profile_data !== '' && $this->profile_data !== null ? "'".$this->db->escape((string) $this->profile_data)."'" : "NULL").",";
 		$sql .= " '".$this->db->escape((string) $this->issue_description)."',";
 		$sql .= " ".($this->accessories !== '' && $this->accessories !== null ? "'".$this->db->escape((string) $this->accessories)."'" : "NULL").",";
 		$sql .= " ".($this->technical_report !== '' && $this->technical_report !== null ? "'".$this->db->escape((string) $this->technical_report)."'" : "NULL").",";
 		$sql .= " '".$this->db->idate($this->date_start)."',";
 		$sql .= " ".(!empty($this->date_end_planned) ? "'".$this->db->idate($this->date_end_planned)."'" : "NULL").",";
 		$sql .= " ".(!empty($this->date_finish) ? "'".$this->db->idate($this->date_finish)."'" : "NULL").",";
+		$sql .= " ".((int) $this->warranty_days).",";
+		$sql .= " ".((int) $this->warranty_km).",";
+		$sql .= " ".(!empty($this->date_warranty_end) ? "'".$this->db->idate($this->date_warranty_end)."'" : "NULL").",";
+		$sql .= " ".($hasKmEnd ? (int) $this->km_warranty_end : "NULL").",";
+		$sql .= " ".($hasWarValid ? (int) $this->warranty_valid : "NULL").",";
+		$sql .= " '".$this->db->escape((string) $this->default_cost_bearer)."',";
+		$sql .= " ".((int) $this->fk_user_tech > 0 ? (int) $this->fk_user_tech : "NULL").",";
 		$sql .= " ".((float) price2num($this->advance_amount, 'MT')).",";
 		$sql .= " ".((int) $this->fk_facture_advance > 0 ? (int) $this->fk_facture_advance : "NULL").",";
 		$sql .= " ".((int) $this->fk_discount_advance > 0 ? (int) $this->fk_discount_advance : "NULL").",";
@@ -397,9 +552,13 @@ class RepairOrder extends CommonObject
 	 */
 	public function fetch($id, $ref = '')
 	{
-		$sql = "SELECT rowid, entity, ref, fk_soc, customer_name, customer_idprof, customer_phone, customer_address,";
-		$sql .= " device_type, device_brand, device_model, device_serial, issue_description, accessories, technical_report,";
-		$sql .= " date_start, date_end_planned, date_finish, advance_amount, fk_facture_advance, fk_discount_advance, fk_facture_final,";
+		$sql = "SELECT rowid, entity, ref, business_profile, order_kind, fk_parent_order,";
+		$sql .= " fk_soc, customer_name, customer_idprof, customer_phone, customer_address,";
+		$sql .= " device_type, device_brand, device_model, device_serial, vehicle_plate, odometer_km, profile_data,";
+		$sql .= " issue_description, accessories, technical_report,";
+		$sql .= " date_start, date_end_planned, date_finish,";
+		$sql .= " warranty_days, warranty_km, date_warranty_end, km_warranty_end, warranty_valid, default_cost_bearer, fk_user_tech,";
+		$sql .= " advance_amount, fk_facture_advance, fk_discount_advance, fk_facture_final,";
 		$sql .= " fk_warehouse, total_ht, total_tva, total_ttc, status, pos_source, note_public, note_private, datec, fk_user_creat, fk_user_modif";
 		$sql .= " FROM ".MAIN_DB_PREFIX.$this->table_element;
 		$sql .= " WHERE entity IN (".getEntity($this->element).")";
@@ -422,6 +581,9 @@ class RepairOrder extends CommonObject
 		$this->id = (int) $obj->rowid;
 		$this->entity = (int) $obj->entity;
 		$this->ref = (string) $obj->ref;
+		$this->business_profile = (!empty($obj->business_profile) ? (string) $obj->business_profile : 'general');
+		$this->order_kind = (int) $obj->order_kind;
+		$this->fk_parent_order = (int) $obj->fk_parent_order;
 		$this->fk_soc = (int) $obj->fk_soc;
 		$this->customer_name = (string) $obj->customer_name;
 		$this->customer_idprof = (string) $obj->customer_idprof;
@@ -431,12 +593,22 @@ class RepairOrder extends CommonObject
 		$this->device_brand = (string) $obj->device_brand;
 		$this->device_model = (string) $obj->device_model;
 		$this->device_serial = (string) $obj->device_serial;
+		$this->vehicle_plate = (string) $obj->vehicle_plate;
+		$this->odometer_km = ($obj->odometer_km !== null ? (int) $obj->odometer_km : null);
+		$this->profile_data = (string) $obj->profile_data;
 		$this->issue_description = (string) $obj->issue_description;
 		$this->accessories = (string) $obj->accessories;
 		$this->technical_report = (string) $obj->technical_report;
 		$this->date_start = $this->db->jdate($obj->date_start);
 		$this->date_end_planned = (!empty($obj->date_end_planned) ? $this->db->jdate($obj->date_end_planned) : 0);
 		$this->date_finish = (!empty($obj->date_finish) ? $this->db->jdate($obj->date_finish) : 0);
+		$this->warranty_days = (int) $obj->warranty_days;
+		$this->warranty_km = (int) $obj->warranty_km;
+		$this->date_warranty_end = (!empty($obj->date_warranty_end) ? $this->db->jdate($obj->date_warranty_end) : 0);
+		$this->km_warranty_end = ($obj->km_warranty_end !== null ? (int) $obj->km_warranty_end : null);
+		$this->warranty_valid = ($obj->warranty_valid !== null ? (int) $obj->warranty_valid : null);
+		$this->default_cost_bearer = (!empty($obj->default_cost_bearer) ? (string) $obj->default_cost_bearer : self::BEARER_CUSTOMER);
+		$this->fk_user_tech = (int) $obj->fk_user_tech;
 		$this->advance_amount = (float) $obj->advance_amount;
 		$this->fk_facture_advance = (int) $obj->fk_facture_advance;
 		$this->fk_discount_advance = (int) $obj->fk_discount_advance;
@@ -454,7 +626,75 @@ class RepairOrder extends CommonObject
 		$this->fk_user_modif = (int) $obj->fk_user_modif;
 
 		$this->fetchLines();
+		$this->reconcileFinalInvoice();
 		return 1;
+	}
+
+	/**
+	 * Resolve effective default warehouse ID (order warehouse -> module default -> first line warehouse -> first open warehouse).
+	 *
+	 * @return int Warehouse ID or 0
+	 */
+	public function resolveDefaultWarehouse()
+	{
+		if ((int) $this->fk_warehouse > 0) {
+			return (int) $this->fk_warehouse;
+		}
+		$wh = getDolGlobalInt('REPAIRPLUS_DEFAULT_WAREHOUSE', 0);
+		if ($wh > 0) {
+			return (int) $wh;
+		}
+		foreach ($this->lines as $line) {
+			if ((int) $line->fk_warehouse > 0) {
+				return (int) $line->fk_warehouse;
+			}
+		}
+		$whList = repairplus_get_warehouses($this->db);
+		if (!empty($whList)) {
+			reset($whList);
+			return (int) key($whList);
+		}
+		return 0;
+	}
+
+	/**
+	 * Reconcile order status, warranty sealing, and remaining spare-parts stock when a draft final invoice
+	 * paid externally via TakePOS / POSPlus popup has transitioned to Paid / Closed.
+	 *
+	 * @return void
+	 */
+	public function reconcileFinalInvoice()
+	{
+		global $user;
+
+		if ((int) $this->fk_facture_final <= 0 || (int) $this->status === self::STATUS_DELIVERED || (int) $this->status === self::STATUS_CANCELED) {
+			return;
+		}
+		$sql = "SELECT fk_statut, paye, module_source, pos_source, date_valid FROM ".MAIN_DB_PREFIX."facture WHERE rowid = ".((int) $this->fk_facture_final);
+		$res = $this->db->query($sql);
+		if (!$res || !($fObj = $this->db->fetch_object($res))) {
+			return;
+		}
+		if ((int) $fObj->paye !== 1 && (int) $fObj->fk_statut !== Facture::STATUS_CLOSED) {
+			return;
+		}
+
+		$reconUser = ($user instanceof User && (int) $user->id > 0 ? $user : new User($this->db));
+		if ((int) $reconUser->id <= 0) {
+			$uid = ((int) $this->fk_user_modif > 0 ? (int) $this->fk_user_modif : ((int) $this->fk_user_creat > 0 ? (int) $this->fk_user_creat : 1));
+			$reconUser->fetch($uid);
+		}
+
+		$isPosInv = ($fObj->module_source === 'takepos' || $this->pos_source !== '');
+		$term = (!empty($fObj->pos_source) ? (string) $fObj->pos_source : ($this->pos_source !== '' ? (string) $this->pos_source : '1'));
+		$posDeductedCustomerStock = ((bool) getDolGlobalInt('STOCK_CALCULATE_ON_BILL') || ($isPosInv && !getDolGlobalInt('CASHDESK_NO_DECREASE_STOCK'.$term)));
+		$defaultWh = $this->resolveDefaultWarehouse();
+
+		$this->decrementSparePartsStock($reconUser, $defaultWh, true, $posDeductedCustomerStock);
+		$this->status = self::STATUS_DELIVERED;
+		$this->date_finish = (!empty($fObj->date_valid) ? $this->db->jdate($fObj->date_valid) : dol_now());
+		$this->sealWarranty($this->date_finish);
+		$this->update($reconUser);
 	}
 
 	/**
@@ -467,11 +707,13 @@ class RepairOrder extends CommonObject
 		$this->lines = array();
 
 		$sql = "SELECT d.rowid, d.fk_order, d.fk_product, d.line_type, d.label, d.description,";
-		$sql .= " d.qty, d.subprice, d.price_ttc, d.tva_tx, d.total_ht, d.total_tva, d.total_ttc,";
-		$sql .= " d.fk_warehouse, d.stock_decremented, d.rang,";
-		$sql .= " p.ref as product_ref, p.label as product_label, p.stock as product_stock";
+		$sql .= " d.qty, d.unit_cost_ht, d.subprice, d.price_ttc, d.tva_tx, d.total_ht, d.total_tva, d.total_ttc,";
+		$sql .= " d.cost_bearer, d.fk_user_tech, d.fk_warehouse, d.stock_decremented, d.rang,";
+		$sql .= " p.ref as product_ref, p.label as product_label, p.stock as product_stock,";
+		$sql .= " u.login as tech_login, u.firstname as tech_firstname, u.lastname as tech_lastname";
 		$sql .= " FROM ".MAIN_DB_PREFIX.$this->table_element_line." as d";
 		$sql .= " LEFT JOIN ".MAIN_DB_PREFIX."product as p ON p.rowid = d.fk_product";
+		$sql .= " LEFT JOIN ".MAIN_DB_PREFIX."user as u ON u.rowid = d.fk_user_tech";
 		$sql .= " WHERE d.fk_order = ".((int) $this->id);
 		$sql .= " ORDER BY d.rang ASC, d.rowid ASC";
 
@@ -489,18 +731,23 @@ class RepairOrder extends CommonObject
 			$line->label = (string) $obj->label;
 			$line->description = (string) $obj->description;
 			$line->qty = (float) $obj->qty;
+			$line->unit_cost_ht = (float) $obj->unit_cost_ht;
 			$line->subprice = (float) $obj->subprice;
 			$line->price_ttc = (float) $obj->price_ttc;
 			$line->tva_tx = (float) $obj->tva_tx;
 			$line->total_ht = (float) $obj->total_ht;
 			$line->total_tva = (float) $obj->total_tva;
 			$line->total_ttc = (float) $obj->total_ttc;
+			$line->cost_bearer = (!empty($obj->cost_bearer) ? (string) $obj->cost_bearer : self::BEARER_CUSTOMER);
+			$line->fk_user_tech = (int) $obj->fk_user_tech;
 			$line->fk_warehouse = (int) $obj->fk_warehouse;
 			$line->stock_decremented = (int) $obj->stock_decremented;
 			$line->rang = (int) $obj->rang;
 			$line->product_ref = (string) $obj->product_ref;
 			$line->product_label = (string) $obj->product_label;
 			$line->product_stock = (float) $obj->product_stock;
+			$techFull = trim((string) $obj->tech_firstname.' '.(string) $obj->tech_lastname);
+			$line->tech_fullname = ($techFull !== '' ? $techFull : (string) $obj->tech_login);
 			$this->lines[] = $line;
 		}
 		return count($this->lines);
@@ -538,7 +785,15 @@ class RepairOrder extends CommonObject
 			}
 		}
 
+		$plateClean = trim((string) $this->vehicle_plate);
+		$hasOdometer = ($this->odometer_km !== null && $this->odometer_km !== '');
+		$hasKmEnd = ($this->km_warranty_end !== null && $this->km_warranty_end !== '' && (int) $this->km_warranty_end > 0);
+		$hasWarValid = ($this->warranty_valid !== null && $this->warranty_valid !== '');
+
 		$sql = "UPDATE ".MAIN_DB_PREFIX.$this->table_element." SET";
+		$sql .= " business_profile = '".$this->db->escape($this->business_profile !== '' ? (string) $this->business_profile : 'general')."',";
+		$sql .= " order_kind = ".((int) $this->order_kind).",";
+		$sql .= " fk_parent_order = ".((int) $this->fk_parent_order > 0 ? (int) $this->fk_parent_order : "NULL").",";
 		$sql .= " fk_soc = ".((int) $this->fk_soc).",";
 		$sql .= " customer_name = '".$this->db->escape((string) $this->customer_name)."',";
 		$sql .= " customer_idprof = ".($this->customer_idprof !== '' ? "'".$this->db->escape((string) $this->customer_idprof)."'" : "NULL").",";
@@ -548,12 +803,22 @@ class RepairOrder extends CommonObject
 		$sql .= " device_brand = ".($this->device_brand !== '' ? "'".$this->db->escape((string) $this->device_brand)."'" : "NULL").",";
 		$sql .= " device_model = ".($this->device_model !== '' ? "'".$this->db->escape((string) $this->device_model)."'" : "NULL").",";
 		$sql .= " device_serial = ".($this->device_serial !== '' ? "'".$this->db->escape((string) $this->device_serial)."'" : "NULL").",";
+		$sql .= " vehicle_plate = ".($plateClean !== '' ? "'".$this->db->escape($plateClean)."'" : "NULL").",";
+		$sql .= " odometer_km = ".($hasOdometer ? (int) $this->odometer_km : "NULL").",";
+		$sql .= " profile_data = ".($this->profile_data !== '' ? "'".$this->db->escape((string) $this->profile_data)."'" : "NULL").",";
 		$sql .= " issue_description = '".$this->db->escape((string) $this->issue_description)."',";
 		$sql .= " accessories = ".($this->accessories !== '' ? "'".$this->db->escape((string) $this->accessories)."'" : "NULL").",";
 		$sql .= " technical_report = ".($this->technical_report !== '' ? "'".$this->db->escape((string) $this->technical_report)."'" : "NULL").",";
 		$sql .= " date_start = '".$this->db->idate($this->date_start ? $this->date_start : dol_now())."',";
 		$sql .= " date_end_planned = ".(!empty($this->date_end_planned) ? "'".$this->db->idate($this->date_end_planned)."'" : "NULL").",";
 		$sql .= " date_finish = ".(!empty($this->date_finish) ? "'".$this->db->idate($this->date_finish)."'" : "NULL").",";
+		$sql .= " warranty_days = ".((int) $this->warranty_days).",";
+		$sql .= " warranty_km = ".((int) $this->warranty_km).",";
+		$sql .= " date_warranty_end = ".(!empty($this->date_warranty_end) ? "'".$this->db->idate($this->date_warranty_end)."'" : "NULL").",";
+		$sql .= " km_warranty_end = ".($hasKmEnd ? (int) $this->km_warranty_end : "NULL").",";
+		$sql .= " warranty_valid = ".($hasWarValid ? (int) $this->warranty_valid : "NULL").",";
+		$sql .= " default_cost_bearer = '".$this->db->escape($this->default_cost_bearer !== '' ? (string) $this->default_cost_bearer : self::BEARER_CUSTOMER)."',";
+		$sql .= " fk_user_tech = ".((int) $this->fk_user_tech > 0 ? (int) $this->fk_user_tech : "NULL").",";
 		$sql .= " advance_amount = ".((float) price2num($this->advance_amount, 'MT')).",";
 		$sql .= " fk_facture_advance = ".((int) $this->fk_facture_advance > 0 ? (int) $this->fk_facture_advance : "NULL").",";
 		$sql .= " fk_discount_advance = ".((int) $this->fk_discount_advance > 0 ? (int) $this->fk_discount_advance : "NULL").",";
@@ -609,13 +874,31 @@ class RepairOrder extends CommonObject
 	 * @param int    $line_type    0 = Spare part (stock), 1 = Service/Labor
 	 * @param int    $fk_warehouse Warehouse ID for stock decrement (optional)
 	 * @param string $description  Additional description
+	 * @param string $cost_bearer  Cost bearer ('customer', 'workshop', 'technician', 'supplier')
+	 * @param int    $fk_user_tech Technician user ID responsible / assigned
 	 * @return int                 >0 new line ID, <0 on error
 	 */
-	public function addLine($user, $fk_product, $label = '', $qty = 1.0, $price_ttc = 0.0, $tva_tx = -1.0, $line_type = self::LINE_TYPE_PART, $fk_warehouse = 0, $description = '')
+	public function addLine($user, $fk_product, $label = '', $qty = 1.0, $price_ttc = 0.0, $tva_tx = -1.0, $line_type = self::LINE_TYPE_PART, $fk_warehouse = 0, $description = '', $cost_bearer = '', $fk_user_tech = 0)
 	{
 		$fk_product = (int) $fk_product;
 		$qty = (float) ($qty > 0 ? $qty : 1.0);
 		$price_ttc = (float) $price_ttc;
+		$unit_cost_ht = 0.0;
+
+		$validBearers = array(self::BEARER_CUSTOMER, self::BEARER_WORKSHOP, self::BEARER_TECHNICIAN, self::BEARER_SUPPLIER);
+		if ((int) $this->order_kind === self::KIND_STANDARD) {
+			$cost_bearer = self::BEARER_CUSTOMER;
+		} else {
+			if ($cost_bearer === '' || !in_array($cost_bearer, $validBearers, true)) {
+				$cost_bearer = (!empty($this->default_cost_bearer) && in_array($this->default_cost_bearer, $validBearers, true) ? $this->default_cost_bearer : self::BEARER_CUSTOMER);
+			}
+			$isExpiredOrder = ((int) $this->order_kind === self::KIND_POST_DELIVERY || ($this->warranty_valid !== null && (int) $this->warranty_valid === 0));
+			if ($isExpiredOrder && !getDolGlobalInt('REPAIRPLUS_ALLOW_EXPIRED_WARRANTY', 1) && $cost_bearer !== self::BEARER_CUSTOMER) {
+				$this->error = 'RppErrWarrantyExpiredPolicy';
+				return -1;
+			}
+		}
+		$fk_user_tech = ((int) $fk_user_tech > 0 ? (int) $fk_user_tech : ((int) $this->fk_user_tech > 0 ? (int) $this->fk_user_tech : 0));
 
 		if ($fk_product > 0) {
 			$prod = new Product($this->db);
@@ -623,6 +906,7 @@ class RepairOrder extends CommonObject
 				$this->error = 'ErrorProductNotFound';
 				return -1;
 			}
+			$unit_cost_ht = ((float) $prod->pmp > 0 ? (float) $prod->pmp : ((float) $prod->cost_price > 0 ? (float) $prod->cost_price : 0.0));
 			if (trim($label) === '') {
 				$label = $prod->ref.' - '.$prod->label;
 			}
@@ -662,8 +946,8 @@ class RepairOrder extends CommonObject
 		$rang = count($this->lines) + 1;
 
 		$sql = "INSERT INTO ".MAIN_DB_PREFIX.$this->table_element_line." (";
-		$sql .= "fk_order, fk_product, line_type, label, description, qty, subprice, price_ttc, tva_tx,";
-		$sql .= " total_ht, total_tva, total_ttc, fk_warehouse, stock_decremented, rang";
+		$sql .= "fk_order, fk_product, line_type, label, description, qty, unit_cost_ht, subprice, price_ttc, tva_tx,";
+		$sql .= " total_ht, total_tva, total_ttc, cost_bearer, fk_user_tech, fk_warehouse, stock_decremented, rang";
 		$sql .= ") VALUES (";
 		$sql .= ((int) $this->id).",";
 		$sql .= " ".($fk_product > 0 ? $fk_product : "NULL").",";
@@ -671,12 +955,15 @@ class RepairOrder extends CommonObject
 		$sql .= " '".$this->db->escape($label)."',";
 		$sql .= " ".($description !== '' ? "'".$this->db->escape($description)."'" : "NULL").",";
 		$sql .= " ".((float) $qty).",";
+		$sql .= " ".((float) price2num($unit_cost_ht, 'MU')).",";
 		$sql .= " ".((float) $subprice).",";
 		$sql .= " ".((float) price2num($price_ttc, 'MU')).",";
 		$sql .= " ".((float) $tva_tx).",";
 		$sql .= " ".((float) $total_ht).",";
 		$sql .= " ".((float) $total_tva).",";
 		$sql .= " ".((float) $total_ttc).",";
+		$sql .= " '".$this->db->escape($cost_bearer)."',";
+		$sql .= " ".($fk_user_tech > 0 ? (int) $fk_user_tech : "NULL").",";
 		$sql .= " ".($fk_warehouse > 0 ? (int) $fk_warehouse : "NULL").",";
 		$sql .= " 0,";
 		$sql .= " ".((int) $rang);
@@ -698,6 +985,42 @@ class RepairOrder extends CommonObject
 		$this->fetchLines();
 
 		return $lineid;
+	}
+
+	/**
+	 * Update cost_bearer (and optional technician) on an existing order line before finalization.
+	 *
+	 * @param User   $user         Current user
+	 * @param int    $lineid       Line ID
+	 * @param string $cost_bearer  Cost bearer code
+	 * @param int    $fk_user_tech Technician ID
+	 * @return int                 >0 if OK, <0 on error
+	 */
+	public function updateLineCostBearer($user, $lineid, $cost_bearer, $fk_user_tech = 0)
+	{
+		$validBearers = array(self::BEARER_CUSTOMER, self::BEARER_WORKSHOP, self::BEARER_TECHNICIAN, self::BEARER_SUPPLIER);
+		if (!in_array($cost_bearer, $validBearers, true)) {
+			$cost_bearer = self::BEARER_CUSTOMER;
+		}
+		if ((int) $this->order_kind === self::KIND_STANDARD) {
+			$cost_bearer = self::BEARER_CUSTOMER;
+		} else {
+			$isExpiredOrder = ((int) $this->order_kind === self::KIND_POST_DELIVERY || ($this->warranty_valid !== null && (int) $this->warranty_valid === 0));
+			if ($isExpiredOrder && !getDolGlobalInt('REPAIRPLUS_ALLOW_EXPIRED_WARRANTY', 1) && $cost_bearer !== self::BEARER_CUSTOMER) {
+				$this->error = 'RppErrWarrantyExpiredPolicy';
+				return -1;
+			}
+		}
+		$sql = "UPDATE ".MAIN_DB_PREFIX.$this->table_element_line;
+		$sql .= " SET cost_bearer = '".$this->db->escape($cost_bearer)."',";
+		$sql .= " fk_user_tech = ".((int) $fk_user_tech > 0 ? (int) $fk_user_tech : "NULL");
+		$sql .= " WHERE rowid = ".((int) $lineid)." AND fk_order = ".((int) $this->id);
+		if (!$this->db->query($sql)) {
+			$this->error = $this->db->lasterror();
+			return -2;
+		}
+		$this->fetchLines();
+		return 1;
 	}
 
 	/**
@@ -754,14 +1077,330 @@ class RepairOrder extends CommonObject
 	}
 
 	/**
-	 * Return remaining balance to pay on the repair order (Total TTC minus Advance paid).
+	 * Return totals (HT, TVA, TTC) strictly payable by the customer (cost_bearer == 'customer').
+	 *
+	 * @return array{ht:float,tva:float,ttc:float}
+	 */
+	public function getCustomerPayableTotals()
+	{
+		if (empty($this->lines) && (int) $this->id > 0) {
+			$this->fetchLines();
+		}
+		$ht = 0.0;
+		$tva = 0.0;
+		$ttc = 0.0;
+		foreach ($this->lines as $line) {
+			$isCust = ((int) $this->order_kind === self::KIND_STANDARD || $line->cost_bearer === self::BEARER_CUSTOMER || $line->cost_bearer === '');
+			if ($isCust) {
+				$ht += (float) $line->total_ht;
+				$tva += (float) $line->total_tva;
+				$ttc += (float) $line->total_ttc;
+			}
+		}
+		return array(
+			'ht' => (float) price2num($ht, 'MT'),
+			'tva' => (float) price2num($tva, 'MT'),
+			'ttc' => (float) price2num($ttc, 'MT'),
+		);
+	}
+
+	/**
+	 * Return totals broken down by cost_bearer ('workshop', 'technician', 'supplier', 'customer'),
+	 * including both commercial value (ttc, ht) and internal PMP spare-parts cost (cost_ht).
+	 *
+	 * @return array<string,array{ttc:float,ht:float,cost_ht:float,count:int}>
+	 */
+	public function getAssumedTotalsByBearer()
+	{
+		if (empty($this->lines) && (int) $this->id > 0) {
+			$this->fetchLines();
+		}
+		$bearers = array(
+			self::BEARER_WORKSHOP => array('ttc' => 0.0, 'ht' => 0.0, 'cost_ht' => 0.0, 'count' => 0),
+			self::BEARER_TECHNICIAN => array('ttc' => 0.0, 'ht' => 0.0, 'cost_ht' => 0.0, 'count' => 0),
+			self::BEARER_SUPPLIER => array('ttc' => 0.0, 'ht' => 0.0, 'cost_ht' => 0.0, 'count' => 0),
+			self::BEARER_CUSTOMER => array('ttc' => 0.0, 'ht' => 0.0, 'cost_ht' => 0.0, 'count' => 0),
+		);
+		foreach ($this->lines as $line) {
+			$b = (!empty($line->cost_bearer) && isset($bearers[$line->cost_bearer]) ? $line->cost_bearer : self::BEARER_CUSTOMER);
+			if ((int) $this->order_kind === self::KIND_STANDARD) {
+				$b = self::BEARER_CUSTOMER;
+			}
+			$bearers[$b]['ttc'] = (float) price2num($bearers[$b]['ttc'] + (float) $line->total_ttc, 'MT');
+			$bearers[$b]['ht'] = (float) price2num($bearers[$b]['ht'] + (float) $line->total_ht, 'MT');
+			$bearers[$b]['cost_ht'] = (float) price2num($bearers[$b]['cost_ht'] + ((float) $line->unit_cost_ht * (float) $line->qty), 'MT');
+			$bearers[$b]['count']++;
+		}
+		return $bearers;
+	}
+
+	/**
+	 * Return remaining balance for the customer to pay on the repair order (Customer Payable TTC minus Advance paid).
 	 *
 	 * @return float
 	 */
 	public function getRemainingToPay()
 	{
-		$rem = (float) $this->total_ttc - (float) $this->advance_amount;
+		$payable = $this->getCustomerPayableTotals();
+		$rem = (float) $payable['ttc'] - (float) $this->advance_amount;
 		return ($rem > 0 ? (float) price2num($rem, 'MT') : 0.0);
+	}
+
+	/**
+	 * Compute and seal date_warranty_end and km_warranty_end from warranty_days, warranty_km, and odometer_km.
+	 *
+	 * @param int $finishTs Delivery timestamp (defaults to date_finish or dol_now())
+	 * @return void
+	 */
+	public function sealWarranty($finishTs = 0)
+	{
+		$ts = ((int) $finishTs > 0 ? (int) $finishTs : (!empty($this->date_finish) ? (int) $this->date_finish : dol_now()));
+		if ((int) $this->warranty_days > 0) {
+			$this->date_warranty_end = $ts + ((int) $this->warranty_days * 86400);
+		} else {
+			$this->date_warranty_end = 0;
+		}
+		if ((int) $this->warranty_km > 0 && $this->odometer_km !== null && (int) $this->odometer_km > 0) {
+			$this->km_warranty_end = (int) $this->odometer_km + (int) $this->warranty_km;
+		} else {
+			$this->km_warranty_end = null;
+		}
+	}
+
+	/**
+	 * Traverse fk_parent_order chain when needed to find the order holding active warranty coverage dates/km
+	 * (supports chained warranty claims opened from a $0 warranty child order).
+	 *
+	 * @return RepairOrder
+	 */
+	public function resolveWarrantyRootOrder()
+	{
+		if (!empty($this->date_warranty_end) || !empty($this->km_warranty_end)) {
+			return $this;
+		}
+		$visited = array((int) $this->id => true);
+		$parentId = (int) $this->fk_parent_order;
+		$last = null;
+		$hops = 0;
+		while ($parentId > 0 && empty($visited[$parentId]) && $hops < 10) {
+			$visited[$parentId] = true;
+			$hops++;
+			$parent = new self($this->db);
+			if ($parent->fetch($parentId) <= 0) {
+				break;
+			}
+			$last = $parent;
+			if (!empty($parent->date_warranty_end) || !empty($parent->km_warranty_end)) {
+				return $parent;
+			}
+			$parentId = (int) $parent->fk_parent_order;
+		}
+		return ($last !== null ? $last : $this);
+	}
+
+	/**
+	 * Evaluate whether this order (or its root parent) is currently within warranty time and odometer limits.
+	 *
+	 * @param int $current_km Current vehicle odometer reading (for auto profile; 0 if N/A)
+	 * @param int $at_ts      Evaluation timestamp (0 = dol_now())
+	 * @return array{valid:bool,has_warranty:bool,days_left:?int,km_left:?int,date_end:int,km_end:int,reason:string,root_order_id:int,root_order_ref:string}
+	 */
+	public function evaluateWarrantyCoverage($current_km = 0, $at_ts = 0)
+	{
+		$at_ts = ((int) $at_ts > 0 ? (int) $at_ts : dol_now());
+		$root = $this->resolveWarrantyRootOrder();
+		$dateEnd = (int) $root->date_warranty_end;
+		$kmEnd = (int) $root->km_warranty_end;
+		$hasDate = ($dateEnd > 0);
+		$hasKm = ($kmEnd > 0);
+		if (!$hasDate && !$hasKm) {
+			return array(
+				'valid' => false,
+				'has_warranty' => false,
+				'days_left' => null,
+				'km_left' => null,
+				'date_end' => 0,
+				'km_end' => 0,
+				'reason' => 'no_warranty',
+				'root_order_id' => (int) $root->id,
+				'root_order_ref' => (string) $root->ref,
+			);
+		}
+
+		$daysLeft = null;
+		$dateOk = true;
+		if ($hasDate) {
+			$diffSec = $dateEnd - $at_ts;
+			$daysLeft = ($diffSec >= 0 ? (int) ceil($diffSec / 86400) : -(int) ceil(abs($diffSec) / 86400));
+			$dateOk = ($at_ts <= $dateEnd);
+		}
+
+		$kmLeft = null;
+		$kmOk = true;
+		if ($hasKm) {
+			$effectiveKm = ((int) $current_km > 0 ? (int) $current_km : ((int) $this->odometer_km > 0 ? (int) $this->odometer_km : (int) $root->odometer_km));
+			if ($effectiveKm > 0) {
+				$kmLeft = $kmEnd - $effectiveKm;
+				$kmOk = ($effectiveKm <= $kmEnd);
+			}
+		}
+
+		$valid = ($dateOk && $kmOk);
+		$reason = 'ok';
+		if (!$dateOk && !$kmOk) {
+			$reason = 'expired_date_and_km';
+		} elseif (!$dateOk) {
+			$reason = 'expired_date';
+		} elseif (!$kmOk) {
+			$reason = 'expired_km';
+		}
+
+		return array(
+			'valid' => $valid,
+			'has_warranty' => true,
+			'days_left' => $daysLeft,
+			'km_left' => $kmLeft,
+			'date_end' => $dateEnd,
+			'km_end' => $kmEnd,
+			'reason' => $reason,
+			'root_order_id' => (int) $root->id,
+			'root_order_ref' => (string) $root->ref,
+		);
+	}
+
+	/**
+	 * Create a linked Warranty (order_kind=1) or Post-Delivery (order_kind=2) child order (GARYYMM-NNNN)
+	 * from a delivered order, validating time/km limits and REPAIRPLUS_ALLOW_EXPIRED_WARRANTY policy.
+	 *
+	 * @param User   $user                Current user
+	 * @param string $issue_description   Reported warranty / post-delivery issue
+	 * @param int    $current_km          Current odometer km (optional, for auto profile)
+	 * @param string $default_cost_bearer Default cost bearer ('workshop', 'technician', 'supplier', 'customer')
+	 * @param int    $fk_user_tech        Assigned/responsible technician user ID
+	 * @return int                        >0 new warranty order ID, <0 on error
+	 */
+	public function createWarrantyOrder($user, $issue_description, $current_km = 0, $default_cost_bearer = '', $fk_user_tech = 0)
+	{
+		if ((int) $this->status !== self::STATUS_DELIVERED) {
+			$this->error = 'RppErrParentNotDelivered';
+			return -1;
+		}
+		$issue_description = trim((string) $issue_description);
+		if ($issue_description === '') {
+			$this->error = 'RppErrIssueRequired';
+			return -1;
+		}
+
+		$cov = $this->evaluateWarrantyCoverage((int) $current_km);
+		$validBearers = array(self::BEARER_WORKSHOP, self::BEARER_TECHNICIAN, self::BEARER_SUPPLIER, self::BEARER_CUSTOMER);
+		if ($default_cost_bearer === '' || !in_array($default_cost_bearer, $validBearers, true)) {
+			$default_cost_bearer = ($cov['valid'] ? self::BEARER_WORKSHOP : self::BEARER_CUSTOMER);
+		}
+		if (!$cov['valid'] && !getDolGlobalInt('REPAIRPLUS_ALLOW_EXPIRED_WARRANTY', 1) && $default_cost_bearer !== self::BEARER_CUSTOMER) {
+			$this->error = 'RppErrWarrantyExpiredPolicy';
+			return -2;
+		}
+
+		$child = new self($this->db);
+		$child->entity = $this->entity;
+		$child->business_profile = ($this->business_profile !== '' ? $this->business_profile : 'general');
+		$child->order_kind = ($cov['valid'] ? self::KIND_WARRANTY : self::KIND_POST_DELIVERY);
+		$child->fk_parent_order = (int) $this->id;
+		$child->fk_soc = (int) $this->fk_soc;
+		$child->customer_name = $this->customer_name;
+		$child->customer_idprof = $this->customer_idprof;
+		$child->customer_phone = $this->customer_phone;
+		$child->customer_address = $this->customer_address;
+		$child->device_type = $this->device_type;
+		$child->device_brand = $this->device_brand;
+		$child->device_model = $this->device_model;
+		$child->device_serial = $this->device_serial;
+		$child->accessories = $this->accessories;
+		$child->vehicle_plate = $this->vehicle_plate;
+		$child->odometer_km = ((int) $current_km > 0 ? (int) $current_km : $this->odometer_km);
+		$child->profile_data = $this->profile_data;
+		$child->issue_description = $issue_description;
+		$child->fk_warehouse = $this->fk_warehouse;
+		$child->pos_source = $this->pos_source;
+		$child->warranty_days = 0;
+		$child->warranty_km = 0;
+		$child->warranty_valid = ($cov['valid'] ? 1 : 0);
+		$child->default_cost_bearer = $default_cost_bearer;
+		$child->fk_user_tech = ((int) $fk_user_tech > 0 ? (int) $fk_user_tech : (int) $this->fk_user_tech);
+
+		$newId = $child->create($user);
+		if ($newId <= 0) {
+			$this->error = $child->error;
+			$this->errors = $child->errors;
+			return $newId;
+		}
+		return (int) $newId;
+	}
+
+	/**
+	 * Fetch direct child warranty / post-delivery orders linked via fk_parent_order.
+	 *
+	 * @return RepairOrder[]
+	 */
+	public function fetchChildWarrantyOrders()
+	{
+		$children = array();
+		if ((int) $this->id <= 0) {
+			return $children;
+		}
+		$sql = "SELECT rowid FROM ".MAIN_DB_PREFIX.$this->table_element;
+		$sql .= " WHERE entity IN (".getEntity($this->element).")";
+		$sql .= " AND fk_parent_order = ".((int) $this->id);
+		$sql .= " ORDER BY rowid ASC";
+		$resql = $this->db->query($sql);
+		if ($resql) {
+			while ($obj = $this->db->fetch_object($resql)) {
+				$ch = new self($this->db);
+				if ($ch->fetch((int) $obj->rowid) > 0) {
+					$children[] = $ch;
+				}
+			}
+		}
+		return $children;
+	}
+
+	/**
+	 * Close a zero-charge warranty / post-delivery order without creating a $0.00 customer Facture,
+	 * while decrementing physical spare-parts stock cleanly via MouvementStock.
+	 *
+	 * @param User $user Current user
+	 * @return int       >0 if OK, <0 on error
+	 */
+	public function closeWarrantyWithoutInvoice($user)
+	{
+		$this->fetchLines();
+		if (empty($this->lines)) {
+			$this->error = 'RppNoLinesYet';
+			return -1;
+		}
+		$payable = $this->getCustomerPayableTotals();
+		if ((float) $payable['ttc'] > 0.009) {
+			$this->error = 'ErrorCustomerPayableRequiresInvoice';
+			return -2;
+		}
+		if ((int) $this->status === self::STATUS_DELIVERED) {
+			return 1;
+		}
+
+		$this->db->begin();
+		$defaultWh = $this->resolveDefaultWarehouse();
+		$this->decrementSparePartsStock($user, $defaultWh, false);
+
+		$this->status = self::STATUS_DELIVERED;
+		$this->date_finish = dol_now();
+		$this->sealWarranty($this->date_finish);
+
+		if ($this->update($user) < 0) {
+			$this->db->rollback();
+			return -3;
+		}
+		$this->db->commit();
+		return 1;
 	}
 
 	/**
@@ -960,12 +1599,61 @@ class RepairOrder extends CommonObject
 			return -1;
 		}
 
-		// If final invoice already exists, return it
+		// If final invoice already exists: if already validated/paid, return it; if still a draft and $record_payment is requested, validate & pay it
+		$defaultWh = $this->resolveDefaultWarehouse();
 		if ((int) $this->fk_facture_final > 0) {
 			$existing = new Facture($this->db);
 			if ($existing->fetch((int) $this->fk_facture_final) > 0) {
+				if (!$record_payment || (int) $existing->statut !== Facture::STATUS_DRAFT) {
+					$this->reconcileFinalInvoice();
+					return (int) $existing->id;
+				}
+				// Existing draft invoice now being finalized & paid directly
+				$this->db->begin();
+				$term = ($terminal !== '' ? $terminal : ($this->pos_source ? $this->pos_source : '1'));
+				$targetAccId = ($account_id > 0 ? (int) $account_id : repairplus_get_default_account($this->db, $paiement_code, $term));
+				if (isModEnabled('bank') && isModEnabled('multicurrency') && $targetAccId > 0) {
+					require_once DOL_DOCUMENT_ROOT.'/compta/bank/class/account.class.php';
+					$accObj = new Account($this->db);
+					if ($accObj->fetch($targetAccId) > 0 && !empty($accObj->currency_code) && $accObj->currency_code != $conf->currency) {
+						$existing->setMulticurrencyCode($accObj->currency_code);
+						$existing->fetch($existing->id);
+					}
+				}
+				if ($existing->validate($user, '', $defaultWh) <= 0) {
+					$this->error = $existing->error;
+					$this->db->rollback();
+					return -5;
+				}
+				$existing->fetch($existing->id);
+				$this->decrementSparePartsStock($user, $defaultWh, true);
+				$remainToPay = (float) price2num($existing->getRemainToPay(), 'MT');
+				$amountToPay = ($pay_amount >= 0 ? (float) price2num($pay_amount, 'MT') : $remainToPay);
+				if ($amountToPay > 0 && $this->recordInvoicePayment($user, $existing, $amountToPay, $paiement_code, $targetAccId, $num_payment) < 0) {
+					$this->db->rollback();
+					return -6;
+				}
+				$existing->fetch($existing->id);
+				if ((float) price2num($existing->getRemainToPay(), 'MT') <= 0.01) {
+					$existing->setPaid($user);
+				}
+				$this->status = self::STATUS_DELIVERED;
+				$this->date_finish = dol_now();
+				$this->sealWarranty($this->date_finish);
+				if ($this->update($user) < 0) {
+					$this->db->rollback();
+					return -7;
+				}
+				$this->db->commit();
 				return (int) $existing->id;
 			}
+		}
+
+		// If this is a warranty / post-delivery order with $0.00 customer payable, close without creating a $0 Facture
+		$payable = $this->getCustomerPayableTotals();
+		if ((int) $this->order_kind !== self::KIND_STANDARD && (float) $payable['ttc'] <= 0.0001) {
+			$resZero = $this->closeWarrantyWithoutInvoice($user);
+			return ($resZero > 0 ? 0 : $resZero);
 		}
 
 		$this->db->begin();
@@ -994,8 +1682,12 @@ class RepairOrder extends CommonObject
 			$inv->add_object_linked('facture', (int) $this->fk_facture_advance);
 		}
 
-		// Add spare parts and service lines to final invoice
+		// Add customer-payable spare parts and service lines to final invoice
 		foreach ($this->lines as $line) {
+			$isCustomerLine = ((int) $this->order_kind === self::KIND_STANDARD || $line->cost_bearer === self::BEARER_CUSTOMER || $line->cost_bearer === '');
+			if (!$isCustomerLine) {
+				continue;
+			}
 			$prodType = ($line->line_type == self::LINE_TYPE_SERVICE ? Product::TYPE_SERVICE : Product::TYPE_PRODUCT);
 			$fk_prod = ($line->fk_product > 0 ? (int) $line->fk_product : 0);
 			$desc = $line->label.(!empty($line->description) ? "\n".$line->description : '');
@@ -1099,8 +1791,7 @@ class RepairOrder extends CommonObject
 
 		$inv->fetch($facid);
 
-		// Decrement stock for spare parts
-		$defaultWh = ((int) $this->fk_warehouse > 0 ? (int) $this->fk_warehouse : getDolGlobalInt('REPAIRPLUS_DEFAULT_WAREHOUSE', 0));
+		// Decrement stock for spare parts (resolved across order -> global default -> lines -> first open warehouse)
 		if ($record_payment) {
 			$term = ($terminal !== '' ? $terminal : ($this->pos_source ? $this->pos_source : '1'));
 			$targetAccId = ($account_id > 0 ? (int) $account_id : repairplus_get_default_account($this->db, $paiement_code, $term));
@@ -1121,8 +1812,8 @@ class RepairOrder extends CommonObject
 			}
 			$inv->fetch($facid);
 
-			// If Dolibarr's native STOCK_CALCULATE_ON_BILL is not active, decrement spare parts stock explicitly
-			$this->decrementSparePartsStock($user, $defaultWh);
+			// Decrement spare parts stock (when STOCK_CALCULATE_ON_BILL=1, Facture::validate handled customer lines, while non-customer warranty lines still decrement here)
+			$this->decrementSparePartsStock($user, $defaultWh, true);
 
 			$remainToPay = (float) price2num($inv->getRemainToPay(), 'MT');
 			$amountToPay = ($pay_amount >= 0 ? (float) price2num($pay_amount, 'MT') : $remainToPay);
@@ -1142,9 +1833,9 @@ class RepairOrder extends CommonObject
 
 			$this->status = self::STATUS_DELIVERED;
 			$this->date_finish = dol_now();
+			$this->sealWarranty($this->date_finish);
 		} else {
-			// When sending draft invoice to TakePOS / POSPlus, decrement spare parts stock if not handled by STOCK_CALCULATE_ON_BILL
-			$this->decrementSparePartsStock($user, $defaultWh);
+			// Leave as unpaid draft for TakePOS / POSPlus popup; stock & warranty delivery will reconcile upon payment without premature/double stock deduction
 			$this->status = self::STATUS_READY;
 		}
 
@@ -1159,45 +1850,50 @@ class RepairOrder extends CommonObject
 	}
 
 	/**
-	 * Decrement stock for spare part lines that haven't been decremented yet when STOCK_CALCULATE_ON_BILL is off.
+	 * Decrement stock for physical spare part lines that haven't been decremented yet.
+	 * When $onlyNonCustomerWhenBillStock is true and STOCK_CALCULATE_ON_BILL is enabled, customer-billed lines
+	 * are decremented by Facture::validate(), while non-customer warranty lines (workshop/technician/supplier)
+	 * are decremented directly via MouvementStock so every physical part is deducted once and never twice.
 	 *
-	 * @param User $user      Current user
-	 * @param int  $defaultWh Default warehouse ID
-	 * @return int            >=0 number of movements
+	 * @param User $user                         Current user
+	 * @param int  $defaultWh                    Default warehouse ID
+	 * @param bool $onlyNonCustomerWhenBillStock True when a customer Facture handles customer-bearer lines
+	 * @return int                               >=0 number of direct stock movements recorded
 	 */
-	public function decrementSparePartsStock($user, $defaultWh = 0)
+	public function decrementSparePartsStock($user, $defaultWh = 0, $onlyNonCustomerWhenBillStock = false, $forceInvoiceHandledFlag = null)
 	{
 		if (!isModEnabled('stock')) {
 			return 0;
 		}
-		$nativeBillStock = getDolGlobalInt('STOCK_CALCULATE_ON_BILL');
+		$invoiceCalculatesStock = ($forceInvoiceHandledFlag !== null ? (bool) $forceInvoiceHandledFlag : (bool) getDolGlobalInt('STOCK_CALCULATE_ON_BILL'));
 		require_once DOL_DOCUMENT_ROOT.'/product/stock/class/mouvementstock.class.php';
 		$mvt = new MouvementStock($this->db);
 		$mvt->setOrigin($this->element, $this->id);
 
 		$count = 0;
 		foreach ($this->lines as $line) {
-			if ((int) $line->fk_product <= 0 || (int) $line->stock_decremented == 1) {
+			if ((int) $line->fk_product <= 0 || (int) $line->line_type == self::LINE_TYPE_SERVICE || (int) $line->stock_decremented == 1) {
 				continue;
 			}
 			$wh = ((int) $line->fk_warehouse > 0 ? (int) $line->fk_warehouse : (int) $defaultWh);
 			if ($wh <= 0) {
-				// Pick first open warehouse if none configured
-				$whList = repairplus_get_warehouses($this->db);
-				if (!empty($whList)) {
-					reset($whList);
-					$wh = (int) key($whList);
-				}
+				$wh = $this->resolveDefaultWarehouse();
 			}
-			if ($wh > 0 && !$nativeBillStock) {
+			$isCustomerLine = ((int) $this->order_kind === self::KIND_STANDARD || $line->cost_bearer === self::BEARER_CUSTOMER || $line->cost_bearer === '');
+			$handledByInvoice = ($invoiceCalculatesStock && $onlyNonCustomerWhenBillStock && $isCustomerLine && (int) $defaultWh > 0);
+			$decrementOk = $handledByInvoice;
+			if ($wh > 0 && !$handledByInvoice) {
 				$labelMvt = 'Orden de Reparación '.$this->ref.' ('.$this->getDeviceSummary().')';
 				$resMvt = $mvt->livraison($user, (int) $line->fk_product, $wh, (float) $line->qty, (float) $line->subprice, $labelMvt);
 				if ($resMvt > 0) {
 					$count++;
+					$decrementOk = true;
 				}
 			}
-			$this->db->query("UPDATE ".MAIN_DB_PREFIX.$this->table_element_line." SET stock_decremented = 1, fk_warehouse = ".($wh > 0 ? (int) $wh : "NULL")." WHERE rowid = ".((int) $line->id));
-			$line->stock_decremented = 1;
+			if ($decrementOk) {
+				$this->db->query("UPDATE ".MAIN_DB_PREFIX.$this->table_element_line." SET stock_decremented = 1, fk_warehouse = ".($wh > 0 ? (int) $wh : "NULL")." WHERE rowid = ".((int) $line->id));
+				$line->stock_decremented = 1;
+			}
 		}
 		return $count;
 	}
@@ -1296,6 +1992,7 @@ class RepairOrder extends CommonObject
 			$this->device_type,
 			$this->device_brand,
 			$this->device_model,
+			($this->vehicle_plate ? '['.$this->vehicle_plate.']' : ''),
 			($this->device_serial ? 'S/N: '.$this->device_serial : '')
 		)));
 		return implode(' ', $parts);
@@ -1375,6 +2072,8 @@ class RepairOrderLine extends CommonObjectLine
 	/** @var float */
 	public $qty;
 	/** @var float */
+	public $unit_cost_ht = 0.0;
+	/** @var float */
 	public $subprice;
 	/** @var float */
 	public $price_ttc;
@@ -1386,6 +2085,12 @@ class RepairOrderLine extends CommonObjectLine
 	public $total_tva;
 	/** @var float */
 	public $total_ttc;
+	/** @var string */
+	public $cost_bearer = 'customer';
+	/** @var int */
+	public $fk_user_tech = 0;
+	/** @var string */
+	public $tech_fullname = '';
 	/** @var int */
 	public $fk_warehouse;
 	/** @var int */

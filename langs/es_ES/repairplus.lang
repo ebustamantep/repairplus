@@ -1,31 +1,74 @@
 # Dolibarr language file - Source file is en_US - repairplus
 ModuleRepairPlusName=RepairPlus - Servicios de Reparación
-ModuleRepairPlusDesc=Gestión de órdenes de reparación, tickets de servicio/avance (80/58mm), repuestos de stock y facturación final en Backoffice y TakePOS
-RepairPlusDescription=Gestión de órdenes de servicio de reparación, avances de revisión, repuestos del stock y tickets 80/58mm
-RepairPlusDescriptionLong=Módulo completo y 100% portable para la recepción de equipos a reparar, registro rápido de clientes, cobro y emisión de tickets de avance (80mm/58mm), anexo de repuestos del stock y emisión de ticket factura final tanto en Backoffice como en TakePOS.
+ModuleRepairPlusDesc=Gestión de órdenes de reparación por rubro (Celulares, Electrodomésticos, Autos), garantías pos-entrega, tickets (80/58mm), repuestos de stock y facturación en Backoffice y TakePOS
+RepairPlusDescription=Gestión de servicios de reparación configurables por rubro, garantías pos-entrega, avances, stock y tickets 80/58mm
+RepairPlusDescriptionLong=Módulo completo y 100%% portable para gestión de servicios de reparación (Celulares, Electrodomésticos, Autos o General), registro rápido de clientes, tickets de avance (80/58mm), repuestos de stock, garantías y servicios pos-entrega con control de quién asume el costo.
 
 # Menus & Tabs
 RppMenuTitle=Servicios Reparación
 RppMenuNewOrder=Nueva Orden de Servicio
 RppMenuListOrders=Listado de Órdenes
+RppMenuWarrantyReport=Garantías y Costos
 RppTabCustomerRepairs=Reparaciones
 RppTabOrderCard=Orden de Servicio
 
 # Setup
 RepairPlusSetup=Configuración de RepairPlus
+RppSetupGeneralSection=Parámetros Generales e Impresión
+RppSetupProfileSection=Perfil del Tipo de Negocio
+RppSetupBusinessType=Rubro / Tipo de negocio
 RppSetupTicketWidth=Ancho predeterminado del ticket térmico
 RppSetupTicketBold=Imprimir tickets térmicos en negrita (mayor contraste)
 RppSetupEnableTakePOS=Mostrar botón "Reparaciones" en la barra de TakePOS
 RppSetupDefaultWarehouse=Almacén predeterminado para descuento de repuestos
-RppSetupWarrantyText=Condiciones / Nota al pie del ticket de servicio
+RppSetupWarrantyText=Mensaje de pie de ticket de la Orden de Servicio
+RppSetupInvoiceFooterText=Mensaje de pie de ticket de la Factura
+RppSetupWarrantySection=Configuración de Garantías y Servicio Pos-Entrega
+RppSetupDefaultWarrantyDays=Días de garantía predeterminados al entregar
+RppSetupDefaultWarrantyKm=Kilómetros de garantía predeterminados (Autos, 0 = sin límite por Km)
+RppSetupAllowExpiredWarranty=Permitir procesar servicios pos-entrega cuando la garantía esté vencida
+RppSetupWarrantyClaimFooterText=Mensaje de pie de ticket de Garantía / Pos-Entrega
 RppAbout=Acerca de RepairPlus
 
-# Statuses
+# Business Profiles
+RppProfileGeneral=General / Multirubro
+RppProfileMobile=1. Reparación de Celulares y afines
+RppProfileAppliance=2. Reparación de Electrodomésticos
+RppProfileAuto=3. Reparación o Servicio de Autos
+
+RppMobileSection=Datos del Dispositivo Móvil
+RppMobileType=Tipo de dispositivo
+RppMobileSerial=IMEI / Serial
+RppMobileAccessories=Accesorios recibidos
+RppMobileUnlockCode=PIN / Patrón de desbloqueo
+RppMobilePhysicalCheck=Estado físico de recepción
+
+RppApplianceSection=Datos del Electrodoméstico
+RppApplianceType=Tipo de electrodoméstico
+RppApplianceSerial=N° de Serie
+RppApplianceAccessories=Accesorios / Piezas recibidas
+RppApplianceVoltage=Voltaje / Capacidad
+RppApplianceLocation=Condición estética / Ubicación
+
+RppAutoSection=Datos del Vehículo
+RppAutoType=Tipo de vehículo
+RppAutoSerial=VIN / Chasis
+RppAutoAccessories=Inventario / Objetos en vehículo
+RppAutoPlate=Placa / Matrícula
+RppAutoOdometer=Kilometraje (Km)
+RppAutoYear=Año / Color
+RppAutoFuel=Nivel de combustible
+
+# Statuses & Order Kinds
 RppStatusReceived=Recibido
 RppStatusInProgress=En Revisión / Reparación
 RppStatusReady=Listo para Entregar
 RppStatusDelivered=Facturado y Entregado
+RppStatusDeliveredWarranty=Entregado (Garantía)
 RppStatusCanceled=Cancelado
+RppOrderKindStandard=Orden de Servicio
+RppOrderKindWarranty=Garantía
+RppOrderKindPostDelivery=Pos-Entrega
 
 # Fields - Customer
 RppCustomerSection=Datos del Cliente
@@ -58,6 +101,25 @@ RppPaymentMode=Modo de pago
 RppBankAccount=Caja / Cuenta bancaria
 RppPaymentRef=Referencia de pago
 
+# Warranties & Cost Bearers
+RppWarrantySection=Garantía y Servicio Pos-Entrega
+RppWarrantyDays=Días de garantía
+RppWarrantyKm=Km de garantía
+RppWarrantyValidUntil=Garantía vigente hasta
+RppWarrantyStatusValid=EN GARANTÍA
+RppWarrantyStatusExpired=FUERA DE GARANTÍA
+RppWarrantyStatusNone=SIN GARANTÍA
+RppBearerWorkshop=Taller / Empresa
+RppBearerTechnician=Técnico
+RppBearerSupplier=Proveedor
+RppBearerCustomer=Cliente
+RppCostBearer=Asume el costo
+RppAssignedTech=Técnico responsable
+RppParentOrder=Orden de origen
+RppChildWarrantyOrders=Garantías / Servicios Pos-Entrega asociados
+RppAssumedAmount=Monto Cubierto / Asumido (Sin cargo al cliente)
+RppCustomerPayable=Neto a Cobrar al Cliente
+
 # Lines (Spare parts & labor)
 RppLinesSection=Repuestos del Stock y Mano de Obra
 RppLineTypePart=Repuesto (Stock)
@@ -78,6 +140,9 @@ RppBtnCreateOrder=Registrar Orden y Ticket de Servicio
 RppBtnRegisterAdvance=Registrar / Cobrar Avance
 RppBtnPrintServiceTicket=Ticket de Servicio / Avance
 RppBtnPrintInvoiceTicket=Ticket Factura Final
+RppBtnPrintWarrantyTicket=Ticket Garantía / Pos-Entrega
+RppBtnOpenWarranty=Procesar Garantía / Pos-Entrega
+RppBtnCloseWarrantyZero=Finalizar Garantía y Emitir Ticket (Sin Cargo)
 RppBtnStartRepair=Pasar a En Revisión
 RppBtnMarkReady=Marcar Listo para Entregar
 RppBtnFinalizeAndBill=Finalizar, Facturar y Cobrar
@@ -91,7 +156,10 @@ RppFinalPaymentAmount=Monto a cobrar ahora
 # Tickets
 RppTicketServiceTitle=ORDEN DE SERVICIO / AVANCE
 RppTicketInvoiceTitle=TICKET FACTURA DE SERVICIO
+RppTicketWarrantyTitle=TICKET DE GARANTIA
+RppTicketPostDeliveryTitle=SERVICIO POS-ENTREGA
 RppTicketOrderRef=ORDEN SERVICIO
+RppTicketOriginOrder=ORDEN ORIG.
 RppTicketDateIn=RECEPCION
 RppTicketDateEst=ENTREGA EST.
 RppTicketCustomer=CLIENTE
@@ -118,13 +186,26 @@ RppTicketTotalRepair=TOTAL REPARACION
 RppTicketAdvanceApplied=MENOS AVANCE
 RppTicketNetToPay=NETO A PAGAR
 RppTicketPaid=PAGADO
+RppTicketCoveredTag=CUBIERTO GARANTIA
+RppTicketCustomerChargeTag=CARGO CLIENTE
+RppTicketWarrantyGranted=GARANTIA OTORGADA
+
+# Report
+RppReportTitle=Reporte de Garantías y Costos Asumidos
+RppReportInternalCost=Costo Interno (PMP)
+RppReportCommercialVal=Valor Comercial (TTC)
 
 # Messages & Errors
 RppErrCustomerNameRequired=El nombre del cliente es obligatorio.
-RppErrDeviceTypeRequired=El tipo de aparato es obligatorio.
+RppErrDeviceTypeRequired=El tipo de aparato / unidad es obligatorio.
 RppErrIssueRequired=La descripción de la falla o revisión es obligatoria.
+RppErrParentNotDelivered=Solo se puede procesar garantía sobre una orden ya entregada.
+RppErrWarrantyExpiredPolicy=La garantía de esta orden ha vencido y la configuración no permite asumir costos de garantías vencidas.
+ErrorCustomerPayableRequiresInvoice=Existen cargos a nombre del cliente pendientes de facturar.
 RppMsgOrderCreated=Orden de servicio %s creada correctamente.
 RppMsgAdvanceCreated=Ticket/Factura de avance %s generada y pago registrado.
 RppMsgFinalInvoiceCreated=Factura final %s emitida, repuestos descontados y pago registrado.
+RppMsgWarrantyCreated=Orden de garantía / pos-entrega %s creada correctamente.
+RppMsgWarrantyClosedZero=Garantía %s finalizada sin cargo al cliente y repuestos descontados.
 RppAdvanceLineDesc=Avance de revisión - Orden %s (%s)
 RppAdvanceDeductionDesc=Deducción por Avance de Revisión (Factura %s - Orden %s)

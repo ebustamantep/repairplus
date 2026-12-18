@@ -1,31 +1,74 @@
 # Dolibarr language file - Source file is en_US - repairplus
 ModuleRepairPlusName=RepairPlus - Repair Service Management
-ModuleRepairPlusDesc=Management of repair orders, service/advance tickets (80/58mm), stock spare parts, and final invoice tickets in Backoffice and TakePOS
-RepairPlusDescription=Repair service orders, review advances, stock spare parts, and 80/58mm tickets
-RepairPlusDescriptionLong=100% portable module for device repair reception, quick customer registration, advance payment tickets (80mm/58mm), spare parts from stock, and final invoice tickets in Backoffice and TakePOS.
+ModuleRepairPlusDesc=Management of repair orders by business vertical (Mobile, Appliances, Auto), post-delivery warranties, 80/58mm tickets, stock spare parts, and invoicing in Backoffice and TakePOS
+RepairPlusDescription=Configurable repair service orders, post-delivery warranties, review advances, stock spare parts, and 80/58mm tickets
+RepairPlusDescriptionLong=100%% portable module for repair service management (Mobile devices, Home Appliances, Automotive, or General), quick customer registration, advance tickets (80/58mm), stock spare parts, and warranty/post-delivery claims tracking who assumes the cost.
 
 # Menus & Tabs
 RppMenuTitle=Repair Services
 RppMenuNewOrder=New Service Order
 RppMenuListOrders=Service Orders List
+RppMenuWarrantyReport=Warranties & Costs
 RppTabCustomerRepairs=Repairs
 RppTabOrderCard=Service Order
 
 # Setup
 RepairPlusSetup=RepairPlus Setup
+RppSetupGeneralSection=General & Printing Settings
+RppSetupProfileSection=Business Profile
+RppSetupBusinessType=Business Vertical / Type
 RppSetupTicketWidth=Default thermal ticket width
 RppSetupTicketBold=Print thermal tickets in bold
 RppSetupEnableTakePOS=Show "Repairs" button on TakePOS action bar
 RppSetupDefaultWarehouse=Default warehouse for spare parts stock decrement
-RppSetupWarrantyText=Terms / Footer note on service ticket
+RppSetupWarrantyText=Footer message on Service Order ticket
+RppSetupInvoiceFooterText=Footer message on Final Invoice ticket
+RppSetupWarrantySection=Warranty & Post-Delivery Service Setup
+RppSetupDefaultWarrantyDays=Default warranty days upon delivery
+RppSetupDefaultWarrantyKm=Default warranty kilometers (Auto, 0 = no Km limit)
+RppSetupAllowExpiredWarranty=Allow processing post-delivery services when warranty is expired
+RppSetupWarrantyClaimFooterText=Footer message on Warranty / Post-Delivery ticket
 RppAbout=About RepairPlus
 
-# Statuses
+# Business Profiles
+RppProfileGeneral=General / Multi-service
+RppProfileMobile=1. Cellphones & Mobile Devices Repair
+RppProfileAppliance=2. Home Appliances Repair
+RppProfileAuto=3. Automotive Repair & Service
+
+RppMobileSection=Mobile Device Details
+RppMobileType=Device Type
+RppMobileSerial=IMEI / Serial
+RppMobileAccessories=Accessories Received
+RppMobileUnlockCode=Unlock PIN / Pattern
+RppMobilePhysicalCheck=Physical Condition Check
+
+RppApplianceSection=Appliance Details
+RppApplianceType=Appliance Type
+RppApplianceSerial=Serial Number
+RppApplianceAccessories=Accessories / Parts Received
+RppApplianceVoltage=Voltage / Capacity
+RppApplianceLocation=Cosmetic Condition / Location
+
+RppAutoSection=Vehicle Details
+RppAutoType=Vehicle Type
+RppAutoSerial=VIN / Chassis
+RppAutoAccessories=Vehicle Inventory / Items
+RppAutoPlate=License Plate
+RppAutoOdometer=Odometer (Km)
+RppAutoYear=Year / Color
+RppAutoFuel=Fuel Level
+
+# Statuses & Order Kinds
 RppStatusReceived=Received
 RppStatusInProgress=In Review / Repair
 RppStatusReady=Ready for Pickup
 RppStatusDelivered=Billed & Delivered
+RppStatusDeliveredWarranty=Delivered (Warranty)
 RppStatusCanceled=Canceled
+RppOrderKindStandard=Service Order
+RppOrderKindWarranty=Warranty
+RppOrderKindPostDelivery=Post-Delivery
 
 # Fields - Customer
 RppCustomerSection=Customer Details
@@ -58,6 +101,25 @@ RppPaymentMode=Payment Mode
 RppBankAccount=Cash / Bank Account
 RppPaymentRef=Payment Reference
 
+# Warranties & Cost Bearers
+RppWarrantySection=Warranty & Post-Delivery Service
+RppWarrantyDays=Warranty Days
+RppWarrantyKm=Warranty Km
+RppWarrantyValidUntil=Warranty valid until
+RppWarrantyStatusValid=UNDER WARRANTY
+RppWarrantyStatusExpired=OUT OF WARRANTY
+RppWarrantyStatusNone=NO WARRANTY
+RppBearerWorkshop=Workshop / Company
+RppBearerTechnician=Technician
+RppBearerSupplier=Supplier
+RppBearerCustomer=Customer
+RppCostBearer=Cost Bearer
+RppAssignedTech=Responsible Technician
+RppParentOrder=Origin Order
+RppChildWarrantyOrders=Linked Warranties / Post-Delivery Services
+RppAssumedAmount=Covered / Assumed Amount (No charge to customer)
+RppCustomerPayable=Net Payable by Customer
+
 # Lines (Spare parts & labor)
 RppLinesSection=Stock Spare Parts & Labor
 RppLineTypePart=Spare Part (Stock)
@@ -78,6 +140,9 @@ RppBtnCreateOrder=Create Order & Service Ticket
 RppBtnRegisterAdvance=Register / Charge Advance
 RppBtnPrintServiceTicket=Service / Advance Ticket
 RppBtnPrintInvoiceTicket=Final Invoice Ticket
+RppBtnPrintWarrantyTicket=Warranty / Post-Delivery Ticket
+RppBtnOpenWarranty=Process Warranty / Post-Delivery
+RppBtnCloseWarrantyZero=Finalize Warranty & Issue Ticket (No Charge)
 RppBtnStartRepair=Move to In Review
 RppBtnMarkReady=Mark Ready for Pickup
 RppBtnFinalizeAndBill=Finalize, Invoice & Pay
@@ -91,7 +156,10 @@ RppFinalPaymentAmount=Amount to pay now
 # Tickets
 RppTicketServiceTitle=SERVICE / ADVANCE TICKET
 RppTicketInvoiceTitle=SERVICE INVOICE TICKET
+RppTicketWarrantyTitle=WARRANTY TICKET
+RppTicketPostDeliveryTitle=POST-DELIVERY SERVICE
 RppTicketOrderRef=SERVICE ORDER
+RppTicketOriginOrder=ORIGIN ORDER
 RppTicketDateIn=RECEIVED
 RppTicketDateEst=EST. READY
 RppTicketCustomer=CUSTOMER
@@ -118,13 +186,26 @@ RppTicketTotalRepair=TOTAL REPAIR
 RppTicketAdvanceApplied=LESS ADVANCE
 RppTicketNetToPay=NET TO PAY
 RppTicketPaid=PAID
+RppTicketCoveredTag=WARRANTY COVERED
+RppTicketCustomerChargeTag=CUSTOMER CHARGE
+RppTicketWarrantyGranted=WARRANTY GRANTED
+
+# Report
+RppReportTitle=Warranties & Assumed Costs Report
+RppReportInternalCost=Internal Cost (WAP)
+RppReportCommercialVal=Commercial Value (Tax inc.)
 
 # Messages & Errors
 RppErrCustomerNameRequired=Customer name is required.
-RppErrDeviceTypeRequired=Device type is required.
+RppErrDeviceTypeRequired=Device / unit type is required.
 RppErrIssueRequired=Reported issue description is required.
+RppErrParentNotDelivered=Warranty can only be processed on an already delivered order.
+RppErrWarrantyExpiredPolicy=The warranty for this order has expired and setup does not allow assuming costs on expired warranties.
+ErrorCustomerPayableRequiresInvoice=There are customer-payable charges that require issuing an invoice.
 RppMsgOrderCreated=Service order %s created successfully.
 RppMsgAdvanceCreated=Advance ticket/invoice %s generated and payment recorded.
 RppMsgFinalInvoiceCreated=Final invoice %s issued, spare parts deducted, and payment recorded.
+RppMsgWarrantyCreated=Warranty / post-delivery order %s created successfully.
+RppMsgWarrantyClosedZero=Warranty %s finalized with no charge to customer and spare parts deducted.
 RppAdvanceLineDesc=Review advance - Order %s (%s)
 RppAdvanceDeductionDesc=Review Advance Deduction (Invoice %s - Order %s)

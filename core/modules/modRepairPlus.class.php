@@ -52,7 +52,7 @@ class modRepairPlus extends DolibarrModules
 		$this->descriptionlong = "RepairPlusDescriptionLong";
 		$this->editor_name = 'Edgar Bustamante';
 		$this->editor_url = '';
-		$this->version = '1.0.0';
+		$this->version = '2.0.0';
 		$this->const_name = 'MAIN_MODULE_'.strtoupper($this->name);
 		$this->picto = 'fa-tools';
 
@@ -106,6 +106,12 @@ class modRepairPlus extends DolibarrModules
 			3 => array('REPAIRPLUS_ENABLE_TAKEPOS', 'chaine', '1', 'Show repair service button on TakePOS', 0, 'current', 0),
 			4 => array('REPAIRPLUS_DEFAULT_WAREHOUSE', 'chaine', '0', 'Default warehouse ID for spare parts stock decrement', 0, 'current', 0),
 			5 => array('REPAIRPLUS_WARRANTY_TEXT', 'chaine', 'Pasados 30 días de la fecha de notificación no nos hacemos responsables por equipos no retirados.', 'Footer terms printed on service ticket', 0, 'current', 0),
+			6 => array('REPAIRPLUS_INVOICE_FOOTER_TEXT', 'chaine', 'Gracias por su preferencia.', 'Footer terms printed on final invoice ticket', 0, 'current', 0),
+			7 => array('REPAIRPLUS_BUSINESS_TYPE', 'chaine', 'general', 'Business vertical profile (general, mobile, appliance, auto)', 0, 'current', 0),
+			8 => array('REPAIRPLUS_DEFAULT_WARRANTY_DAYS', 'chaine', '30', 'Default warranty duration in days upon delivery', 0, 'current', 0),
+			9 => array('REPAIRPLUS_DEFAULT_WARRANTY_KM', 'chaine', '2000', 'Default warranty kilometers for automotive profile', 0, 'current', 0),
+			10 => array('REPAIRPLUS_ALLOW_EXPIRED_WARRANTY', 'chaine', '1', 'Allow opening post-delivery orders when warranty has expired', 0, 'current', 0),
+			11 => array('REPAIRPLUS_WARRANTY_CLAIM_FOOTER_TEXT', 'chaine', 'Comprobante de atención pos-entrega / garantía.', 'Footer terms printed on warranty / post-delivery ticket', 0, 'current', 0),
 		);
 
 		if (!isModEnabled("repairplus")) {
@@ -181,6 +187,20 @@ class modRepairPlus extends DolibarrModules
 			'mainmenu' => 'commercial',
 			'leftmenu' => 'repairplus_list',
 			'url' => '/repairplus/order_list.php',
+			'langs' => 'repairplus@repairplus',
+			'position' => 1100 + $r,
+			'enabled' => 'isModEnabled("repairplus")',
+			'perms' => '$user->hasRight("repairplus", "order", "read")',
+			'target' => '',
+			'user' => 0,
+		);
+		$this->menu[$r++] = array(
+			'fk_menu' => 'fk_mainmenu=commercial,fk_leftmenu=repairplus',
+			'type' => 'left',
+			'titre' => 'RppMenuWarrantyReport',
+			'mainmenu' => 'commercial',
+			'leftmenu' => 'repairplus_warranty_report',
+			'url' => '/repairplus/warranty_report.php',
 			'langs' => 'repairplus@repairplus',
 			'position' => 1100 + $r,
 			'enabled' => 'isModEnabled("repairplus")',

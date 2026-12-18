@@ -84,10 +84,7 @@ if (!$user->hasRight('repairplus', 'order', 'read') && !$user->hasRight('takepos
 }
 
 $id = GETPOSTINT('id');
-$type = GETPOST('type', 'aZ09'); // 'service' or 'invoice'
-if (!in_array($type, array('service', 'invoice'))) {
-	$type = 'service';
-}
+$type = GETPOST('type', 'aZ09'); // 'service', 'invoice', or 'warranty'
 $width = GETPOST('width', 'aZ09'); // '80mm' or '58mm'
 if (!in_array($width, array('80mm', '58mm'))) {
 	$width = getDolGlobalString('REPAIRPLUS_TICKET_WIDTH', '80mm');
@@ -100,6 +97,13 @@ $autoprint = GETPOSTINT('autoprint');
 $order = new RepairOrder($db);
 if ($id <= 0 || $order->fetch($id) <= 0) {
 	accessforbidden($langs->trans('ErrorRecordNotFound'));
+}
+
+$isWarrantyOrder = ((int) $order->order_kind !== RepairOrder::KIND_STANDARD);
+if ($type === '') {
+	$type = ($isWarrantyOrder && (int) $order->status === RepairOrder::STATUS_DELIVERED ? 'warranty' : 'service');
+} elseif (!in_array($type, array('service', 'invoice', 'warranty'), true)) {
+	$type = 'service';
 }
 
 $advInvoice = null;
@@ -119,10 +123,20 @@ if ($order->fk_facture_final > 0) {
 	}
 }
 
-// If type=invoice was requested but no final invoice exists yet, fall back to service ticket
+// If type=invoice was requested but no final invoice exists yet, fall back appropriately
 if ($type == 'invoice' && !$finalInvoice) {
-	$type = 'service';
+	$type = ($isWarrantyOrder && (int) $order->status === RepairOrder::STATUS_DELIVERED ? 'warranty' : 'service');
 }
+
+$parentOrder = null;
+if ((int) $order->fk_parent_order > 0) {
+	$tmpParent = new RepairOrder($db);
+	if ($tmpParent->fetch((int) $order->fk_parent_order) > 0) {
+		$parentOrder = $tmpParent;
+	}
+}
+$rootOrder = ($isWarrantyOrder ? $order->resolveWarrantyRootOrder() : null);
+$profileCfg = repairplus_get_profile_config($order->business_profile, $langs);
 
 $cur = $conf->currency;
 $is58 = ($width === '58mm');
@@ -188,6 +202,13 @@ function repairplus_get_invoice_payments($db, $facid)
 	return $list;
 }
 
+$ticketDocTitle = $langs->trans('RppTicketServiceTitle');
+if ($type == 'invoice') {
+	$ticketDocTitle = $langs->trans('RppTicketInvoiceTitle');
+} elseif ($type == 'warranty') {
+	$ticketDocTitle = ((int) $order->order_kind === RepairOrder::KIND_POST_DELIVERY ? $langs->trans('RppTicketPostDeliveryTitle') : $langs->trans('RppTicketWarrantyTitle'));
+}
+
 $selfBase = $_SERVER['PHP_SELF'].'?id='.((int) $order->id).'&type='.urlencode($type);
 
 top_httphead('text/html; charset=UTF-8');
@@ -196,7 +217,7 @@ top_httphead('text/html; charset=UTF-8');
 <html lang="es">
 <head>
 <meta charset="UTF-8">
-<title><?php echo dol_escape_htmltag(($type == 'invoice' ? $langs->trans('RppTicketInvoiceTitle') : $langs->trans('RppTicketServiceTitle')).' - '.$order->ref); ?></title>
+<title><?php echo dol_escape_htmltag($ticketDocTitle.' - '.$order->ref); ?></title>
 <style>
 @page {
 	margin: 2mm;
@@ -290,9 +311,14 @@ body {
 		<a href="<?php echo dol_escape_htmltag($selfBase.'&width=58mm'); ?>" class="<?php echo ($is58 ? 'active' : ''); ?>"><?php echo $langs->trans('RppTicketWidth58'); ?></a>
 	</div>
 	<div>
-		<?php if ($finalInvoice) { ?>
+		<?php if ($finalInvoice || $isWarrantyOrder) { ?>
 			<a href="<?php echo dol_escape_htmltag($_SERVER['PHP_SELF'].'?id='.((int) $order->id).'&type=service&width='.$width); ?>" class="<?php echo ($type == 'service' ? 'active' : ''); ?>"><?php echo $langs->trans('RppTicketOrderRef'); ?></a>
-			<a href="<?php echo dol_escape_htmltag($_SERVER['PHP_SELF'].'?id='.((int) $order->id).'&type=invoice&width='.$width); ?>" class="<?php echo ($type == 'invoice' ? 'active' : ''); ?>"><?php echo $langs->trans('RppFinalInvoice'); ?></a>
+			<?php if ($isWarrantyOrder) { ?>
+				<a href="<?php echo dol_escape_htmltag($_SERVER['PHP_SELF'].'?id='.((int) $order->id).'&type=warranty&width='.$width); ?>" class="<?php echo ($type == 'warranty' ? 'active' : ''); ?>"><?php echo $langs->trans('RppOrderKindWarranty'); ?></a>
+			<?php } ?>
+			<?php if ($finalInvoice) { ?>
+				<a href="<?php echo dol_escape_htmltag($_SERVER['PHP_SELF'].'?id='.((int) $order->id).'&type=invoice&width='.$width); ?>" class="<?php echo ($type == 'invoice' ? 'active' : ''); ?>"><?php echo $langs->trans('RppFinalInvoice'); ?></a>
+			<?php } ?>
 		<?php } ?>
 		<button type="button" class="btn-print" onclick="window.print();">🖨 <?php echo $langs->trans('RppTicketPrintNow'); ?></button>
 	</div>
@@ -323,20 +349,27 @@ print '</div>';
 
 // ---- Document Title & Order / Invoice Numbers ----
 print '<div class="c sep-double"><b>';
-print ($type == 'invoice' ? $langs->trans('RppTicketInvoiceTitle') : $langs->trans('RppTicketServiceTitle'));
+print dol_escape_htmltag($ticketDocTitle);
 print '</b></div>';
 
 print '<table class="title sep">';
-if ($type == 'invoice' && $finalInvoice) {
+if (($type == 'invoice' || $type == 'warranty') && $finalInvoice) {
 	$docname = (getDolGlobalString('TAKEPOS_RECEIPT_NAME') ? getDolGlobalString('TAKEPOS_RECEIPT_NAME') : $langs->trans('Invoice'));
 	print '<tr><td class="l"><span class="upper">'.dol_escape_htmltag($docname).':</span></td><td class="r"><b>'.dol_escape_htmltag($finalInvoice->ref).'</b></td></tr>';
 }
 print '<tr><td class="l">'.$langs->trans('RppTicketOrderRef').':</td><td class="r"><b>'.dol_escape_htmltag($order->ref).'</b></td></tr>';
+if ($parentOrder) {
+	$origRefs = $parentOrder->ref;
+	if ($rootOrder && (int) $rootOrder->id > 0 && (int) $rootOrder->id !== (int) $order->id && (int) $rootOrder->id !== (int) $parentOrder->id) {
+		$origRefs = $rootOrder->ref.' / '.$parentOrder->ref;
+	}
+	print '<tr><td class="l">'.$langs->trans('RppTicketOriginOrder').':</td><td class="r"><b>'.dol_escape_htmltag($origRefs).'</b></td></tr>';
+}
 print '<tr><td class="l">'.$langs->trans('RppTicketDateIn').':</td><td class="r">'.repairplus_print_date($order->date_start, '%d/%m/%Y %H:%M').'</td></tr>';
 if (!empty($order->date_end_planned)) {
 	print '<tr><td class="l">'.$langs->trans('RppTicketDateEst').':</td><td class="r">'.repairplus_print_date($order->date_end_planned, '%d/%m/%Y').'</td></tr>';
 }
-if ($type == 'invoice' && !empty($order->date_finish)) {
+if (($type == 'invoice' || $type == 'warranty') && !empty($order->date_finish)) {
 	print '<tr><td class="l">ENTREGA:</td><td class="r">'.repairplus_print_date($order->date_finish, '%d/%m/%Y %H:%M').'</td></tr>';
 }
 print '</table>';
@@ -355,15 +388,38 @@ if (!empty($order->customer_address)) {
 }
 print '</div>';
 
-// ---- Device & Issue Block ----
+// ---- Device / Vehicle & Issue Block (Profile-aware) ----
 print '<div class="sep">';
 $devParts = array_filter(array($order->device_type, $order->device_brand, $order->device_model));
-print '<b>'.$langs->trans('RppTicketDevice').':</b> '.dol_escape_htmltag(implode(' | ', $devParts)).'<br>';
+$devLabel = (!empty($profileCfg['fields']['device_type']['label']) ? $profileCfg['fields']['device_type']['label'] : $langs->trans('RppTicketDevice'));
+$serLabel = (!empty($profileCfg['fields']['device_serial']['label']) ? $profileCfg['fields']['device_serial']['label'] : $langs->trans('RppTicketSerial'));
+$accLabel = (!empty($profileCfg['fields']['accessories']['label']) ? $profileCfg['fields']['accessories']['label'] : $langs->trans('RppTicketAccessories'));
+
+print '<b><span class="upper">'.dol_escape_htmltag($devLabel).':</span></b> '.dol_escape_htmltag(implode(' | ', $devParts)).'<br>';
 if (!empty($order->device_serial)) {
-	print '<b>'.$langs->trans('RppTicketSerial').':</b> '.dol_escape_htmltag($order->device_serial).'<br>';
+	print '<b><span class="upper">'.dol_escape_htmltag($serLabel).':</span></b> '.dol_escape_htmltag($order->device_serial).'<br>';
+}
+if (!empty($profileCfg['extra_fields']) && is_array($profileCfg['extra_fields'])) {
+	foreach ($profileCfg['extra_fields'] as $efKey => $efDef) {
+		if ($type !== 'service' && !empty($efDef['private_on_invoice'])) {
+			continue;
+		}
+		$efVal = $order->getExtraFieldValue($efKey);
+		if ($efVal === '') {
+			continue;
+		}
+		if ($efKey === 'odometer_km') {
+			$efDisp = ((int) $efVal).' km';
+		} elseif (!empty($efDef['type']) && $efDef['type'] === 'select' && isset($efDef['options'][$efVal])) {
+			$efDisp = (string) $efDef['options'][$efVal];
+		} else {
+			$efDisp = $efVal;
+		}
+		print '<b><span class="upper">'.dol_escape_htmltag($efDef['label']).':</span></b> '.dol_escape_htmltag($efDisp).'<br>';
+	}
 }
 if (!empty($order->accessories)) {
-	print '<b>'.$langs->trans('RppTicketAccessories').':</b> '.nl2br(dol_escape_htmltag($order->accessories)).'<br>';
+	print '<b><span class="upper">'.dol_escape_htmltag($accLabel).':</span></b> '.nl2br(dol_escape_htmltag($order->accessories)).'<br>';
 }
 print '<b>'.$langs->trans('RppTicketIssue').':</b> '.nl2br(dol_escape_htmltag($order->issue_description)).'<br>';
 if (!empty($order->technical_report)) {
@@ -408,16 +464,16 @@ if ($type == 'service') {
 	print '</table>';
 	print '</div>';
 
-	// Warranty / Footer terms & Signature
-	$warranty = getDolGlobalString('REPAIRPLUS_WARRANTY_TEXT');
-	if (!empty($warranty)) {
-		print '<div class="sep small c">'.nl2br(dol_escape_htmltag($warranty)).'</div>';
+	// Service Order Footer terms & Signature
+	$serviceFooter = repairplus_get_ticket_footer('service');
+	if ($serviceFooter !== '') {
+		print '<div class="sep small c">'.nl2br(dol_escape_htmltag($serviceFooter)).'</div>';
 	}
 	print '<div class="sig-box">';
 	print '<div class="sig-line"></div>';
 	print '<span class="small">'.$langs->trans('RppTicketSignatureCustomer').'</span>';
 	print '</div>';
-} else {
+} elseif ($type == 'invoice' && $finalInvoice) {
 	// ============================================================
 	// MODE 2: FINAL INVOICE TICKET (80mm / 58mm)
 	// ============================================================
@@ -498,10 +554,86 @@ if ($type == 'service') {
 	}
 	print '</table>';
 
-	$warranty = getDolGlobalString('REPAIRPLUS_WARRANTY_TEXT');
-	if (!empty($warranty)) {
-		print '<div class="sep small c">'.nl2br(dol_escape_htmltag($warranty)).'</div>';
+	// Warranty Granted Box (if warranty days and/or warranty km were sealed)
+	if (!empty($order->date_warranty_end) || !empty($order->km_warranty_end)) {
+		print '<div class="box-adv">';
+		print '<div class="c"><b>'.dol_escape_htmltag($langs->trans('RppTicketWarrantyGranted')).'</b></div>';
+		print '<table>';
+		if (!empty($order->date_warranty_end)) {
+			$daysTxt = ((int) $order->warranty_days > 0 ? ' ('.((int) $order->warranty_days).'d)' : '');
+			print '<tr><td class="l">'.dol_escape_htmltag($langs->trans('RppWarrantyValidUntil')).':</td><td class="r"><b>'.repairplus_print_date($order->date_warranty_end, '%d/%m/%Y').dol_escape_htmltag($daysTxt).'</b></td></tr>';
+		}
+		if (!empty($order->km_warranty_end)) {
+			print '<tr><td class="l">'.dol_escape_htmltag($langs->trans('RppWarrantyKm')).':</td><td class="r"><b>'.((int) $order->km_warranty_end).' km</b></td></tr>';
+		}
+		print '</table>';
+		print '</div>';
 	}
+
+	$invoiceFooter = repairplus_get_ticket_footer('invoice');
+	if ($invoiceFooter !== '') {
+		print '<div class="sep small c">'.nl2br(dol_escape_htmltag($invoiceFooter)).'</div>';
+	}
+} elseif ($type == 'warranty') {
+	// ============================================================
+	// MODE 3: WARRANTY / POST-DELIVERY TICKET (80mm / 58mm)
+	// ============================================================
+	if (!empty($order->lines)) {
+		print '<table class="sep">';
+		foreach ($order->lines as $line) {
+			$isCust = ((int) $order->order_kind === RepairOrder::KIND_STANDARD || $line->cost_bearer === RepairOrder::BEARER_CUSTOMER || $line->cost_bearer === '');
+			if ($isCust) {
+				$qtytxt = price2num($line->qty, 'MS').'x '.repairplus_ticket_amount($line->price_ttc, $cur).' ['.$langs->trans('RppTicketCustomerChargeTag').']';
+				print '<tr><td class="l" colspan="2">'.dol_escape_htmltag($qtytxt).'</td></tr>';
+				print '<tr><td class="l"><span class="upper">'.dol_escape_htmltag($line->label).'</span></td><td class="r">'.repairplus_ticket_amount($line->total_ttc, $cur).'</td></tr>';
+			} else {
+				// Discreetly print [CUBIERTO GARANTIA] $0,00 without exposing internal workshop/technician/supplier attribution to the customer
+				$qtytxt = price2num($line->qty, 'MS').'x ['.$langs->trans('RppTicketCoveredTag').']';
+				print '<tr><td class="l" colspan="2">'.dol_escape_htmltag($qtytxt).'</td></tr>';
+				print '<tr><td class="l"><span class="upper">'.dol_escape_htmltag($line->label).'</span></td><td class="r">'.repairplus_ticket_amount(0, $cur).'</td></tr>';
+			}
+		}
+
+		$payable = $order->getCustomerPayableTotals();
+		$coveredTtc = max(0.0, (float) $order->total_ttc - (float) $payable['ttc']);
+		if ($coveredTtc > 0.001) {
+			print '<tr class="sep"><td class="l">'.dol_escape_htmltag($langs->trans('RppTicketCoveredTag')).'</td><td class="r">'.repairplus_ticket_amount($coveredTtc, $cur).'</td></tr>';
+		}
+		if ((float) $order->advance_amount > 0.001) {
+			print '<tr><td class="l">'.dol_escape_htmltag($langs->trans('RppTicketAdvanceApplied')).'</td><td class="r">-'.repairplus_ticket_amount($order->advance_amount, $cur).'</td></tr>';
+		}
+		$netCustToPay = ((float) $order->advance_amount > 0.001 ? $order->getRemainingToPay() : (float) $payable['ttc']);
+		print '<tr class="sep total"><td class="l">'.dol_escape_htmltag($langs->trans('RppTicketNetToPay')).'</td><td class="r">'.repairplus_ticket_amount($netCustToPay, $cur).'</td></tr>';
+
+		if ($finalInvoice) {
+			$garPayments = repairplus_get_invoice_payments($db, $finalInvoice->id);
+			$firstPay = true;
+			foreach ($garPayments as $fp) {
+				$hasChange = ($fp['change'] > 0 && $fp['currency'] == $conf->currency);
+				$payAmt = $fp['amount'] + ($hasChange ? $fp['change'] : 0);
+				print '<tr'.($firstPay ? ' class="sep"' : '').'><td class="l">'.dol_escape_htmltag($fp['label']).'</td><td class="r">'.repairplus_ticket_amount($payAmt, $fp['currency']).'</td></tr>';
+				if ($hasChange) {
+					print '<tr><td class="l">'.$langs->trans('Change').'</td><td class="r">'.repairplus_ticket_amount($fp['change'], $fp['currency']).'</td></tr>';
+				}
+				if ($fp['num'] !== '') {
+					print '<tr><td class="l small" colspan="2">Ref: '.dol_escape_htmltag($fp['num']).'</td></tr>';
+				}
+				$firstPay = false;
+			}
+		}
+		print '</table>';
+	} else {
+		print '<div class="sep c small"><i>'.$langs->trans('RppTicketPendingReview').'</i></div>';
+	}
+
+	$warrantyClaimFooter = repairplus_get_ticket_footer('warranty');
+	if ($warrantyClaimFooter !== '') {
+		print '<div class="sep small c">'.nl2br(dol_escape_htmltag($warrantyClaimFooter)).'</div>';
+	}
+	print '<div class="sig-box">';
+	print '<div class="sig-line"></div>';
+	print '<span class="small">'.$langs->trans('RppTicketSignatureCustomer').'</span>';
+	print '</div>';
 }
 ?>
 
