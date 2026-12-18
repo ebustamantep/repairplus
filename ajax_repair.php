@@ -78,16 +78,20 @@ if (!$res) {
 require_once DOL_DOCUMENT_ROOT.'/societe/class/societe.class.php';
 require_once DOL_DOCUMENT_ROOT.'/product/class/product.class.php';
 
-header('Content-Type: application/json; charset=UTF-8');
+top_httphead('application/json; charset=UTF-8');
 
 if (!$user->hasRight('repairplus', 'order', 'read') && !$user->hasRight('takepos', 'run')) {
 	print json_encode(array('error' => 'Access forbidden'));
 	exit;
 }
 
-$action = GETPOST('action', 'aZ09');
+// Use 'op' (with fallback to 'action') so read-only GET lookups are never blocked by MAIN_SECURITY_CSRF_WITH_TOKEN=3
+$op = GETPOST('op', 'aZ09');
+if ($op === '') {
+	$op = GETPOST('action', 'aZ09');
+}
 
-if ($action == 'customer_info') {
+if ($op == 'customer_info') {
 	$socid = GETPOSTINT('socid');
 	$soc = new Societe($db);
 	if ($socid > 0 && $soc->fetch($socid) > 0) {
@@ -104,7 +108,7 @@ if ($action == 'customer_info') {
 	exit;
 }
 
-if ($action == 'search_customer') {
+if ($op == 'search_customer') {
 	$q = trim((string) GETPOST('q', 'alphanohtml'));
 	$items = array();
 	$sql = "SELECT rowid, nom, siren, tva_intra, phone, address, town";
@@ -132,7 +136,7 @@ if ($action == 'search_customer') {
 	exit;
 }
 
-if ($action == 'product_info') {
+if ($op == 'product_info') {
 	$prodid = GETPOSTINT('fk_product');
 	$prod = new Product($db);
 	if ($prodid > 0 && $prod->fetch($prodid) > 0) {
@@ -153,22 +157,41 @@ if ($action == 'product_info') {
 	exit;
 }
 
-if ($action == 'search_products') {
+if ($op == 'search_products') {
 	$q = trim((string) GETPOST('q', 'alphanohtml'));
+	$lineType = trim((string) GETPOST('line_type', 'alpha'));
 	$items = array();
 	$sql = "SELECT rowid, ref, label, price, price_ttc, tva_tx, stock, fk_product_type";
 	$sql .= " FROM ".MAIN_DB_PREFIX."product";
-	$sql .= " WHERE entity IN (".getEntity('product').") AND tosell = 1";
+	$sql .= " WHERE entity IN (".getEntity('product').") AND (tosell = 1 OR tobuy = 1)";
+	if ($lineType === '0') {
+		$sql .= " AND fk_product_type = 0";
+	} elseif ($lineType === '1') {
+		$sql .= " AND fk_product_type = 1";
+	}
 	if ($q !== '') {
 		$esc = $db->escape($q);
-		$sql .= " AND (ref LIKE '%".$esc."%' OR label LIKE '%".$esc."%' OR barcode LIKE '%".$esc."%')";
+		$sql .= " AND (ref LIKE '%".$esc."%' OR label LIKE '%".$esc."%' OR barcode LIKE '%".$esc."%' OR description LIKE '%".$esc."%')";
 	}
-	$sql .= " ORDER BY fk_product_type ASC, ref ASC LIMIT 40";
+	$sql .= " ORDER BY label ASC, ref ASC LIMIT 60";
 	$resql = $db->query($sql);
 	if ($resql) {
+		$useMultiprices = (bool) getDolGlobalInt('PRODUIT_MULTIPRICES');
 		while ($obj = $db->fetch_object($resql)) {
 			$tva = (float) $obj->tva_tx;
-			$pttc = ((float) $obj->price_ttc > 0 ? (float) $obj->price_ttc : (float) $obj->price * (1 + ($tva / 100.0)));
+			$pht = (float) $obj->price;
+			$pttc = (float) $obj->price_ttc;
+			if ($useMultiprices && $pht <= 0 && $pttc <= 0) {
+				$resMp = $db->query("SELECT price, price_ttc, tva_tx FROM ".MAIN_DB_PREFIX."product_price WHERE fk_product = ".((int) $obj->rowid)." AND price_level = 1 ORDER BY rowid DESC LIMIT 1");
+				if ($resMp && ($mpObj = $db->fetch_object($resMp))) {
+					$pht = (float) $mpObj->price;
+					$pttc = (float) $mpObj->price_ttc;
+					$tva = (float) $mpObj->tva_tx;
+				}
+			}
+			if ($pttc <= 0 && $pht > 0) {
+				$pttc = $pht * (1 + ($tva / 100.0));
+			}
 			$items[] = array(
 				'id' => (int) $obj->rowid,
 				'ref' => (string) $obj->ref,
@@ -176,7 +199,7 @@ if ($action == 'search_products') {
 				'full_label' => (string) ($obj->ref.' - '.$obj->label),
 				'price_ttc' => (float) price2num($pttc, 'MU'),
 				'tva_tx' => (float) price2num($tva, 'MU'),
-				'stock' => (float) $obj->stock,
+				'stock' => (float) price2num((float) $obj->stock, 'MS'),
 				'type' => (int) $obj->fk_product_type,
 			);
 		}

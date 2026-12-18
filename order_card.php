@@ -381,7 +381,7 @@ llxHeader('', $langs->trans('RppTabOrderCard'));
 .rpp-summary-row.total { border-top: 2px solid #334155; margin-top: 6px; padding-top: 8px; font-weight: bold; font-size: 1.2em; color: #0f172a; }
 .rpp-summary-row.advance { color: #0284c7; font-weight: 600; }
 .rpp-summary-row.remain { color: #15803d; font-weight: bold; font-size: 1.25em; }
-.rpp-ac-results { position: absolute; z-index: 1000; background: #fff; border: 1px solid #94a3b8; border-radius: 4px; max-height: 220px; overflow-y: auto; width: 340px; box-shadow: 0 4px 10px rgba(0,0,0,0.15); display: none; }
+.rpp-ac-results { position: absolute; top: 100%; left: 0; z-index: 9999; background: #fff; border: 1px solid #64748b; border-radius: 4px; max-height: 240px; overflow-y: auto; min-width: 340px; width: 100%; box-shadow: 0 6px 16px rgba(0,0,0,0.18); display: none; }
 .rpp-ac-item { padding: 6px 10px; cursor: pointer; border-bottom: 1px solid #f1f5f9; font-size: 12.5px; }
 .rpp-ac-item:hover { background: #eff6ff; }
 </style>
@@ -711,8 +711,8 @@ if ($action == 'create') {
 		print '<option value="1">'.$langs->trans('RppLineTypeService').'</option>';
 		print '</select></div>';
 
-		print '<div style="position:relative; flex:1; min-width:220px;"><label class="small"><b>'.$langs->trans('RppProduct').' (Buscar en Stock)</b></label><br>';
-		print '<input type="text" id="rpp_product_search" class="flat centpercent" placeholder="Escriba código o nombre del repuesto..." autocomplete="off">';
+		print '<div style="position:relative; flex:1; min-width:230px;"><label class="small"><b>'.$langs->trans('RppProduct').' / Servicio</b></label><br>';
+		print '<input type="text" id="rpp_product_search" class="flat centpercent" placeholder="Buscar producto o servicio registrado..." autocomplete="off">';
 		print '<div id="rpp_product_ac" class="rpp-ac-results"></div></div>';
 
 		print '<div style="flex:1; min-width:200px;"><label class="small"><b>'.$langs->trans('RppLabel').'</b></label><br>';
@@ -1015,12 +1015,13 @@ if ($action == 'create') {
 <script>
 $(document).ready(function() {
 	var ajaxUrl = "<?php echo dol_escape_js($ajaxUrl); ?>";
+	var ajaxToken = "<?php echo dol_escape_js(currentToken()); ?>";
 
 	// Native Dolibarr thirdparty selector (select_company) -> auto-fill customer fields on change
 	$("#fk_soc").on("change", function() {
 		var socid = parseInt($(this).val() || "0", 10);
 		if (socid > 0) {
-			$.getJSON(ajaxUrl, { action: "customer_info", socid: socid }, function(data) {
+			$.getJSON(ajaxUrl, { op: "customer_info", socid: socid, token: ajaxToken }, function(data) {
 				if (data && data.id) {
 					$("#rpp_customer_name").val(data.name || "");
 					$("#rpp_customer_idprof").val(data.idprof || "");
@@ -1031,13 +1032,17 @@ $(document).ready(function() {
 		}
 	});
 
-	// Product / Spare part autocomplete on order card
+	// Product / Spare part & Service autocomplete on order card
 	var prodTimer = null;
-	$("#rpp_product_search").on("input focus", function() {
-		var q = $(this).val();
+	function triggerProductSearch() {
+		var q = $("#rpp_product_search").val() || "";
+		var ltype = $("#rpp_line_type").val() || "";
+		if (q === "") {
+			$("#rpp_line_fk_product").val("0");
+		}
 		clearTimeout(prodTimer);
 		prodTimer = setTimeout(function() {
-			$.getJSON(ajaxUrl, { action: "search_products", q: q }, function(data) {
+			$.getJSON(ajaxUrl, { op: "search_products", q: q, line_type: ltype, token: ajaxToken }, function(data) {
 				var box = $("#rpp_product_ac").empty();
 				if (!data || !data.items || !data.items.length) {
 					box.hide();
@@ -1045,11 +1050,12 @@ $(document).ready(function() {
 				}
 				$.each(data.items, function(i, item) {
 					var div = $('<div class="rpp-ac-item"></div>');
-					var stockInfo = (item.type == 0 ? " [Stock: " + item.stock + "]" : " [Servicio]");
+					var stockInfo = (Number(item.type) === 0 ? " [Repuesto - Stock: " + item.stock + "]" : " [Servicio]");
 					div.text(item.full_label + " — $" + Number(item.price_ttc).toFixed(2) + stockInfo);
-					div.on("click", function() {
+					div.on("mousedown click", function(ev) {
+						ev.preventDefault();
 						$("#rpp_line_fk_product").val(item.id);
-						$("#rpp_line_type").val(item.type == 1 ? "1" : "0");
+						$("#rpp_line_type").val(Number(item.type) === 1 ? "1" : "0");
 						$("#rpp_line_label").val(item.full_label);
 						$("#rpp_line_price_ttc").val(Number(item.price_ttc).toFixed(2));
 						$("#rpp_line_tva_tx").val(Number(item.tva_tx).toFixed(2));
@@ -1060,7 +1066,15 @@ $(document).ready(function() {
 				});
 				box.show();
 			});
-		}, 180);
+		}, 150);
+	}
+	$("#rpp_product_search").on("input focus click", triggerProductSearch);
+	$("#rpp_line_type").on("change", function() {
+		$("#rpp_line_fk_product").val("0");
+		$("#rpp_product_search").val("").attr("placeholder", $(this).val() === "1" ? "Buscar servicio registrado..." : "Buscar repuesto en stock...");
+		if ($("#rpp_product_ac").is(":visible")) {
+			triggerProductSearch();
+		}
 	});
 
 	$(document).on("click", function(e) {

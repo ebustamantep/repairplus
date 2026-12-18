@@ -356,7 +356,7 @@ input[type="text"], input[type="number"], input[type="date"], input[type="dateti
 }
 .msg-err { background: #fee2e2; border: 1px solid #ef4444; color: #991b1b; padding: 8px 12px; border-radius: 6px; margin-bottom: 10px; font-weight: 600; }
 .msg-ok { background: #dcfce7; border: 1px solid #22c55e; color: #166534; padding: 8px 12px; border-radius: 6px; margin-bottom: 10px; font-weight: 600; }
-.ac-list { position: absolute; z-index: 999; background: #fff; border: 1px solid #64748b; border-radius: 4px; max-height: 200px; overflow-y: auto; width: 100%; box-shadow: 0 4px 12px rgba(0,0,0,0.18); display: none; }
+.ac-list { position: absolute; top: 100%; left: 0; z-index: 9999; background: #fff; border: 1px solid #64748b; border-radius: 4px; max-height: 220px; overflow-y: auto; min-width: 280px; width: 100%; box-shadow: 0 6px 16px rgba(0,0,0,0.2); display: none; }
 .ac-item { padding: 6px 10px; cursor: pointer; border-bottom: 1px solid #f1f5f9; font-size: 12.5px; }
 .ac-item:hover { background: #eff6ff; }
 </style>
@@ -562,7 +562,7 @@ if ($tab == 'new') {
 		print '<input type="hidden" name="fk_product" id="pos_line_fk_product" value="0">';
 
 		print '<div style="width:120px;"><label><b>Tipo</b></label><select name="line_type" id="pos_line_type"><option value="0">Repuesto</option><option value="1">Servicio</option></select></div>';
-		print '<div style="flex:1; min-width:170px; position:relative;"><label><b>Buscar en Stock</b></label><input type="text" id="pos_prod_search" placeholder="Código o nombre..." autocomplete="off"><div id="pos_prod_ac" class="ac-list"></div></div>';
+		print '<div style="flex:1; min-width:180px; position:relative;"><label><b>Producto / Servicio</b></label><input type="text" id="pos_prod_search" placeholder="Buscar producto o servicio..." autocomplete="off"><div id="pos_prod_ac" class="ac-list"></div></div>';
 		print '<div style="flex:1; min-width:170px;"><label><b>'.$langs->trans('RppLabel').'</b></label><input type="text" name="label" id="pos_line_label" required></div>';
 		print '<div style="width:70px;"><label><b>'.$langs->trans('RppQty').'</b></label><input type="number" step="0.01" min="0.01" name="qty" value="1"></div>';
 		print '<div style="width:95px;"><label><b>'.$langs->trans('RppUnitPriceTTC').'</b></label><input type="number" step="0.01" min="0" name="price_ttc" id="pos_line_price" value="0.00" required></div>';
@@ -811,6 +811,7 @@ if ($tab == 'new') {
 <script>
 $(document).ready(function() {
 	var ajaxUrl = "<?php echo dol_escape_js($ajaxUrl); ?>";
+	var ajaxToken = "<?php echo dol_escape_js(currentToken()); ?>";
 
 	$("#pos_fk_soc").on("change", function() {
 		var $opt = $(this).find("option:selected");
@@ -823,27 +824,44 @@ $(document).ready(function() {
 		}
 	});
 
-	$("#pos_prod_search").on("input focus", function() {
-		var q = $(this).val();
-		$.getJSON(ajaxUrl, { action: "search_products", q: q }, function(data) {
-			var box = $("#pos_prod_ac").empty();
-			if (!data || !data.items || !data.items.length) { box.hide(); return; }
-			$.each(data.items, function(i, item) {
-				var st = (item.type == 0 ? " [Stock: " + item.stock + "]" : " [Servicio]");
-				var d = $('<div class="ac-item"></div>').text(item.full_label + " — $" + Number(item.price_ttc).toFixed(2) + st);
-				d.on("click", function() {
-					$("#pos_line_fk_product").val(item.id);
-					$("#pos_line_type").val(item.type == 1 ? "1" : "0");
-					$("#pos_line_label").val(item.full_label);
-					$("#pos_line_price").val(Number(item.price_ttc).toFixed(2));
-					$("#pos_line_tva").val(Number(item.tva_tx).toFixed(2));
-					$("#pos_prod_search").val(item.full_label);
-					box.hide();
+	var posProdTimer = null;
+	function triggerPosProductSearch() {
+		var q = $("#pos_prod_search").val() || "";
+		var ltype = $("#pos_line_type").val() || "";
+		if (q === "") {
+			$("#pos_line_fk_product").val("0");
+		}
+		clearTimeout(posProdTimer);
+		posProdTimer = setTimeout(function() {
+			$.getJSON(ajaxUrl, { op: "search_products", q: q, line_type: ltype, token: ajaxToken }, function(data) {
+				var box = $("#pos_prod_ac").empty();
+				if (!data || !data.items || !data.items.length) { box.hide(); return; }
+				$.each(data.items, function(i, item) {
+					var st = (Number(item.type) === 0 ? " [Repuesto - Stock: " + item.stock + "]" : " [Servicio]");
+					var d = $('<div class="ac-item"></div>').text(item.full_label + " — $" + Number(item.price_ttc).toFixed(2) + st);
+					d.on("mousedown click", function(ev) {
+						ev.preventDefault();
+						$("#pos_line_fk_product").val(item.id);
+						$("#pos_line_type").val(Number(item.type) === 1 ? "1" : "0");
+						$("#pos_line_label").val(item.full_label);
+						$("#pos_line_price").val(Number(item.price_ttc).toFixed(2));
+						$("#pos_line_tva").val(Number(item.tva_tx).toFixed(2));
+						$("#pos_prod_search").val(item.full_label);
+						box.hide();
+					});
+					box.append(d);
 				});
-				box.append(d);
+				box.show();
 			});
-			box.show();
-		});
+		}, 150);
+	}
+	$("#pos_prod_search").on("input focus click", triggerPosProductSearch);
+	$("#pos_line_type").on("change", function() {
+		$("#pos_line_fk_product").val("0");
+		$("#pos_prod_search").val("").attr("placeholder", $(this).val() === "1" ? "Buscar servicio..." : "Buscar repuesto...");
+		if ($("#pos_prod_ac").is(":visible")) {
+			triggerPosProductSearch();
+		}
 	});
 
 	$(document).on("click", function(e) {
